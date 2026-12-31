@@ -446,6 +446,120 @@ def test_server_page_edit_options_saves_and_shows_summary(window, qapp, isolated
     assert "options" not in window.settings.rows[1]
 
 
+def test_library_shows_capabilities_and_vram(window, qapp, isolated_env):
+    import json
+
+    from vinodeck.hardware import AcceleratorStatus, HardwareInfo, VramInfo
+    from vinodeck.widgets import Badge
+
+    folder = isolated_env / "models" / "OpenVINO" / "Qwen3-32B-mtp-int4-ov"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text('calculator: "LLMCalculator"', encoding="utf-8")
+    (folder / "openvino_mtp_model.xml").write_text("<net/>")
+    (folder / "config.json").write_text(json.dumps({
+        "model_type": "qwen3", "max_position_embeddings": 32768}), encoding="utf-8")
+    gi = 1024**3
+    window.hardware_info = HardwareInfo(
+        cpu_name="Test CPU", cores=8, ram_total=16 * gi, ram_available=8 * gi,
+        gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+        vram=VramInfo(total=4 * gi, available=2 * gi, known=True, name="Intel Arc"))
+    page = window.pages["library"]
+    window.show_page("library")
+    _wait(qapp, 120)
+    page.refresh(announce=False)
+    _wait(qapp, 100)
+    page.select_model("OpenVINO/Qwen3-32B-mtp-int4-ov")
+    _wait(qapp, 80)
+    texts = [b.text() for b in page.findChildren(Badge)]
+    assert "MTP" in texts
+    assert "Reasoning" in texts and "Tools" in texts
+    assert "Context 32K" in texts
+    assert any("Fits in VRAM" in t or "Larger than VRAM" in t or "Tight fit in VRAM" in t for t in texts)
+    assert any("Fits in RAM" in t or "Larger than RAM" in t for t in texts)
+
+
+def test_server_vram_tile_and_fit_follows_mode(window, qapp, isolated_env):
+    from PySide6.QtWidgets import QLabel
+
+    from vinodeck.hardware import AcceleratorStatus, HardwareInfo, VramInfo
+    from vinodeck.util import human_size
+
+    folder = isolated_env / "models" / "OpenVINO" / "llm-mtp"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text(
+        'node {\n  calculator: "HttpLLMCalculator"\n  node_options: {\n'
+        '    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {\n'
+        '      models_path: "./",\n      device: "GPU",\n    }\n  }\n}\n', encoding="utf-8")
+    (folder / "openvino_mtp_model.xml").write_text("<net/>")
+    gi = 1024**3
+    hw = HardwareInfo(
+        cpu_name="Test CPU", cores=8, ram_total=16 * gi, ram_available=8 * gi,
+        gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+        vram=VramInfo(total=64, available=32, used=32, known=True, name="Intel Arc"))
+    window.hardware_info = hw
+    window.settings.add_row("OpenVINO/llm-mtp", "GPU")
+    window.settings.save()
+    page = window.pages["server"]
+    page.hardware = hw
+    window.show_page("server")
+    page.refresh_local_models()
+    _wait(qapp, 120)
+    assert page.kpi_vram_value.text() == human_size(64)
+    assert page.kpi_vram_label.text() == "Available: 32 B"
+    assert page.kpi_fit_badge.text() == "Larger than VRAM"
+    sublabels = [lbl.text() for lbl in page.findChildren(QLabel) if "API id:" in lbl.text()]
+    assert any("MTP" in text for text in sublabels)
+    # switching the accelerator recomputes the memory fit immediately
+    combo = page.row_widgets[0]["accel_combo"]
+    combo.setCurrentIndex(combo.findData("CPU"))
+    _wait(qapp, 60)
+    assert window.settings.rows[0]["mode"] == "CPU"
+    assert page.kpi_fit_badge.text() == "Fits in RAM"
+    # shared GPU memory is shown as shared RAM, not as dedicated VRAM
+    hw2 = HardwareInfo(
+        cpu_name="Test CPU", cores=8, ram_total=16 * gi, ram_available=8 * gi,
+        gpu=AcceleratorStatus("GPU", True, "ok", "Intel"), vram=VramInfo(shared=True, known=True))
+    page.hardware = hw2
+    page._update_summary()
+    assert page.kpi_vram_value.text() == human_size(16 * gi)
+    assert page.kpi_vram_label.text() == "Shared with system RAM"
+
+
+def test_catalog_detail_shows_capability_badges_and_vram(window, qapp):
+    import time as _time
+
+    from vinodeck import hf_catalog
+    from vinodeck.hardware import AcceleratorStatus, HardwareInfo, VramInfo
+    from vinodeck.hf_catalog import read_cached_catalog
+    from vinodeck.widgets import Badge
+
+    repo = "OpenVINO/qwen3-reasoner-int4-ov"
+    raw = [{"id": repo, "author": "OpenVINO", "pipeline_tag": "text-generation",
+            "tags": ["openvino", "int4", "reasoning", "tool-calling"],
+            "downloads": 10, "likes": 2, "lastModified": "2026-01-01T00:00:00Z"}]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    hf_catalog.save_detail(repo, 455_000_000)
+    gi = 1024**3
+    window.hardware_info = HardwareInfo(
+        cpu_name="Test CPU", cores=8, ram_total=16 * gi, ram_available=8 * gi,
+        gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+        vram=VramInfo(total=8 * gi, available=6 * gi, known=True))
+    page = window.pages["catalog"]
+    window.show_page("catalog")
+    _wait(qapp, 120)
+    page.fetching = True
+    cached = read_cached_catalog("official")
+    page._set_catalog(cached[0], True, "now")
+    page._request_details = lambda repo_id: None
+    page._select_by_id(repo)
+    _wait(qapp, 80)
+    texts = [b.text() for b in page.findChildren(Badge)]
+    assert "Reasoning" in texts and "Tools" in texts
+    assert any("VRAM" in t for t in texts)
+    assert any("Est. RAM" in t for t in texts)
+
+
 def test_playground_speculative_extra_body(window, qapp):
     page = window.pages["playground"]
     window.show_page("playground")

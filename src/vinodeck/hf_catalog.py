@@ -10,6 +10,7 @@ from pathlib import Path
 
 import requests
 
+from .capabilities import ModelCapabilities, capabilities_from_files, catalog_capabilities
 from .config import catalog_cache_file, model_details_cache_file
 from .i18n import tr
 from .models import CATEGORIES, detect_category, detect_quant, task_for_category
@@ -42,6 +43,7 @@ class CatalogModel:
     size_bytes: int | None = None
     gated: bool = False
     official: bool = True
+    capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
 
     @property
     def quant_title(self) -> str:
@@ -60,12 +62,16 @@ class CatalogModel:
         return category_label(self.category)
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        payload = asdict(self)
+        payload["capabilities"] = self.capabilities.to_dict()
+        return payload
 
     @classmethod
     def from_dict(cls, raw: dict) -> "CatalogModel":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         data = {k: v for k, v in raw.items() if k in known}
+        if "capabilities" in data:
+            data["capabilities"] = ModelCapabilities.from_dict(data["capabilities"])
         if not data.get("id"):
             raise ValueError("catalog entry without id")
         return cls(**data)
@@ -87,6 +93,7 @@ def normalize_model(raw: dict, official: bool, details: dict | None = None) -> C
         task=task_for_category(category), size_bytes=None, gated=bool(raw.get("gated")),
         official=official,
     )
+    file_caps: dict = {}
     if details and repo_id in details:
         entry = details[repo_id]
         if isinstance(entry, dict):
@@ -94,6 +101,13 @@ def normalize_model(raw: dict, official: bool, details: dict | None = None) -> C
             if isinstance(size, int) and size > 0:
                 model.size_bytes = size
             model.gated = bool(entry.get("gated", model.gated))
+            if isinstance(entry.get("capabilities"), dict):
+                file_caps = entry["capabilities"]
+    model.capabilities = catalog_capabilities(
+        repo_id, category, tags, mtp=bool(file_caps.get("mtp")),
+    )
+    if file_caps.get("draft") in ("dflash", "eagle3"):
+        model.capabilities.draft = str(file_caps["draft"])
     return model
 
 
@@ -117,9 +131,13 @@ def load_details() -> dict:
         return {}
 
 
-def save_detail(repo_id: str, size_bytes: int | None, gated: bool = False) -> None:
+def save_detail(repo_id: str, size_bytes: int | None, gated: bool = False,
+                capabilities: dict | None = None) -> None:
     details = load_details()
-    details[repo_id] = {"size": size_bytes, "gated": gated, "fetched_at": time.time()}
+    entry: dict = {"size": size_bytes, "gated": gated, "fetched_at": time.time()}
+    if capabilities:
+        entry["capabilities"] = dict(capabilities)
+    details[repo_id] = entry
     _atomic_write(model_details_cache_file(), details)
 
 
@@ -155,15 +173,25 @@ def fetch_model_details(repo_id: str, use_cache: bool = True) -> dict:
     except ValueError as exc:
         raise CatalogError(tr("Unexpected response from Hugging Face.")) from exc
     size = 0
+    file_names: list[str] = []
     for sibling in raw.get("siblings") or []:
+        if not isinstance(sibling, dict):
+            continue
+        name = sibling.get("name") or sibling.get("rfilename")
+        if isinstance(name, str) and name:
+            file_names.append(name)
         try:
             size += int(sibling.get("size") or 0)
         except (TypeError, ValueError):
             continue
     size_value = size if size > 0 else None
     gated = bool(raw.get("gated"))
-    save_detail(repo_id, size_value, gated)
-    return {"size": size_value, "gated": gated}
+    file_caps = capabilities_from_files(file_names)
+    save_detail(repo_id, size_value, gated, capabilities=file_caps or None)
+    result: dict = {"size": size_value, "gated": gated}
+    if file_caps:
+        result["capabilities"] = file_caps
+    return result
 
 
 # --- catalog cache ------------------------------------------------------------

@@ -5,9 +5,10 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .capabilities import ModelCapabilities, scan_local_capabilities
 from .i18n import tr
 
 
@@ -215,6 +216,7 @@ class LocalModel:
     xml_count: int
     file_count: int
     modified_ts: float
+    capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
 
     @property
     def api_base_name(self) -> str:
@@ -237,7 +239,8 @@ class LocalModel:
         return "Folder"
 
     def as_dict(self) -> dict:
-        return {"rel_path": self.rel_path, "size_bytes": self.size_bytes, "category": self.category}
+        return {"rel_path": self.rel_path, "size_bytes": self.size_bytes, "category": self.category,
+                "capabilities": self.capabilities.to_dict()}
 
 
 def _is_model_dir(path: Path) -> bool:
@@ -326,10 +329,14 @@ def _make_local_model(base: Path, folder: Path) -> LocalModel:
     else:
         category = detect_category(rel)
     quant, _ = detect_quant(rel)
+    has_config = (folder / "config.json").is_file() or (folder / "model_index.json").is_file()
+    can_configure = not has_graph and xml_count > 0 and has_config
+    capabilities = scan_local_capabilities(folder, rel, category, graph_text=graph_text,
+                                           can_configure=can_configure)
     return LocalModel(
         rel_path=rel, abs_path=str(folder), name=folder.name, size_bytes=size, category=category,
         quant=quant or "—", has_graph=has_graph, xml_count=xml_count, file_count=count,
-        modified_ts=modified,
+        modified_ts=modified, capabilities=capabilities,
     )
 
 

@@ -67,6 +67,27 @@ class TestNormalize:
         with pytest.raises(ValueError):
             CatalogModel.from_dict({"name": "x"})
 
+    def test_catalog_capabilities(self):
+        raw = {"id": "OpenVINO/Qwen3-8B-DFlash-int4-ov", "pipeline_tag": "text-generation",
+               "tags": ["openvino", "int4", "reasoning", "tool-calling"]}
+        m = normalize_model(raw, official=True)
+        assert m.capabilities.reasoning is True and m.capabilities.tools is True
+        assert m.capabilities.draft == "dflash" and m.capabilities.mtp is False
+        assert m.capabilities.llm is True
+        plain = normalize_model({"id": "OpenVINO/whisper-tiny-int8-ov",
+                                 "pipeline_tag": "automatic-speech-recognition"}, official=True)
+        assert plain.capabilities.has_badges() is False
+        vlm = normalize_model({"id": "org/vision-model", "pipeline_tag": "image-text-to-text"}, official=True)
+        assert vlm.capabilities.vision is True and vlm.capabilities.llm is True
+        # details from the file listing mark MTP and a draft strategy
+        details = {"OpenVINO/Qwen3-8B-DFlash-int4-ov": {
+            "size": 123, "gated": False, "fetched_at": time.time(),
+            "capabilities": {"mtp": True, "draft": "eagle3"},
+        }}
+        with_caps = normalize_model(raw, official=True, details=details)
+        assert with_caps.capabilities.mtp is True and with_caps.capabilities.draft == "eagle3"
+        assert with_caps.capabilities.reasoning is True
+
     @pytest.mark.parametrize("text,expected", [
         ("OpenVINO/Qwen3-0.6B-int4-ov", "OpenVINO/Qwen3-0.6B-int4-ov"),
         ("  https://huggingface.co/OpenVINO/Qwen3-0.6B-int4-ov/  ", "OpenVINO/Qwen3-0.6B-int4-ov"),
@@ -151,6 +172,26 @@ class TestModelDetails:
             assert fetch_model_details("OpenVINO/demo") == {"size": 300, "gated": False}
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, payload)):
             assert fetch_model_details("OpenVINO/demo", use_cache=False)["size"] == 300
+
+    def test_details_capabilities_from_siblings(self):
+        payload = {"siblings": [
+            {"rfilename": "openvino_model.xml", "size": 1000},
+            {"rfilename": "openvino_model.bin", "size": 2000},
+            {"rfilename": "openvino_mtp_model.xml", "size": 500},
+            {"rfilename": "config.json", "size": 10},
+        ]}
+        with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, payload)):
+            details = fetch_model_details("OpenVINO/mtp-model", use_cache=False)
+        assert details == {"size": 3510, "gated": False, "capabilities": {"mtp": True}}
+        assert hf_catalog.cached_detail("OpenVINO/mtp-model")["capabilities"] == {"mtp": True}
+        raw = [{"id": "OpenVINO/mtp-model", "pipeline_tag": "text-generation"}]
+        with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, raw)):
+            fetch_catalog("official")
+        models, _age = read_cached_catalog("official")
+        assert models[0].size_bytes == 3510 and models[0].capabilities.mtp is True
+        # without capabilities the plain result keeps the old shape
+        with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, {"siblings": []})):
+            assert fetch_model_details("org/plain", use_cache=False) == {"size": None, "gated": False}
 
     def test_gated_and_missing(self):
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(403)):

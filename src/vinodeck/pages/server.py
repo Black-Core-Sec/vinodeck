@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLa
 
 from .. import config
 from ..api_client import chat_completion, probe_models, wait_for_ready
+from ..capabilities import capability_text
 from ..config import ACCELERATORS
 from ..deployment import DeploymentInfo, build_deployment, deployment_names, save_manifest
-from ..hardware import device_groups_for, fit_assessment, mode_choices
+from ..hardware import device_groups_for, mode_choices
 from ..i18n import tr
 from ..model_options import normalize_model_options, options_summary, row_options
 from ..models import scan_models
@@ -175,13 +176,18 @@ class ServerPage(BasePage):
 
         # --- resources card ---------------------------------------------------
         self.resources_card = Card(tr("Resources and accelerators"),
-                                   tr("Estimated from file sizes and total RAM. Models are loaded into memory on start."))
+                                   tr("Estimated from file sizes, system RAM and GPU memory. Models are loaded "
+                                      "into memory on start."))
         left.addWidget(self.resources_card)
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(10)
         self.kpi_ram_value = make_label("—", "kpiValue")
         self.kpi_ram_label = make_label(tr("RAM available: {size}").format(size="—"), "kpiLabel")
         kpi_row.addWidget(self._kpi_tile(tr("SYSTEM RAM"), self.kpi_ram_value, self.kpi_ram_label), 1)
+        self.kpi_vram_value = make_label("—", "kpiValue")
+        self.kpi_vram_label = make_label(tr("VRAM: {state}").format(state="—"), "kpiLabel")
+        self.kpi_vram_tile = self._kpi_tile(tr("GPU VRAM"), self.kpi_vram_value, self.kpi_vram_label)
+        kpi_row.addWidget(self.kpi_vram_tile, 1)
         self.kpi_models_value = make_label("0 B", "kpiValue")
         self.kpi_models_label = make_label(tr("Selected models"), "kpiLabel")
         kpi_row.addWidget(self._kpi_tile(tr("MODEL WEIGHTS"), self.kpi_models_value, self.kpi_models_label), 1)
@@ -338,13 +344,13 @@ class ServerPage(BasePage):
         planned = deployment_names([row["path"] for row in self.settings.rows]) if self.settings.rows else {}
         for row in list(self.settings.rows):
             widget = self._build_row(row, planned, models_by_path)
-            self.rows_host.addWidget(widget)
+            self.rows_host.addWidget(widget["frame"])
             self.row_widgets.append(widget)
         if has_rows:
             self.rows_host.addStretch(1)
         self._update_add_enabled()
 
-    def _build_row(self, row: dict, planned_names: dict, models_by_path: dict) -> QFrame:
+    def _build_row(self, row: dict, planned_names: dict, models_by_path: dict) -> dict:
         frame = QFrame()
         frame.setObjectName("rowCard")
         layout = QHBoxLayout(frame)
@@ -362,8 +368,11 @@ class ServerPage(BasePage):
         for model in self.models:
             model_combo.addItem(f"{model.rel_path}", model.rel_path)
             idx = model_combo.count() - 1
-            model_combo.setItemData(idx, f"{model.category_text} · {model.quant} · {human_size(model.size_bytes)}",
-                                    Qt.ItemDataRole.ToolTipRole)
+            tip = f"{model.category_text} · {model.quant} · {human_size(model.size_bytes)}"
+            caps_text = capability_text(model.capabilities)
+            if caps_text:
+                tip += " · " + caps_text
+            model_combo.setItemData(idx, tip, Qt.ItemDataRole.ToolTipRole)
         current_index = model_combo.findData(row["path"])
         if current_index >= 0:
             model_combo.setCurrentIndex(current_index)
@@ -401,7 +410,7 @@ class ServerPage(BasePage):
         model_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_model_changed(w))
         accel_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_mode_changed(w))
         self._update_row_sublabel(widget)
-        return frame
+        return widget
 
     def _update_row_sublabel(self, widget: dict) -> None:
         row = widget["row"]
@@ -413,10 +422,14 @@ class ServerPage(BasePage):
         else:
             text = tr("{task} · {size} · API id: {name}").format(
                 task=model.category_text, size=human_size(model.size_bytes), name=name)
+            caps_text = capability_text(model.capabilities)
+            if caps_text:
+                text = caps_text + " · " + text
             summary = options_summary(row.get("options"))
             if summary:
                 text += " · " + summary
             widget["sublabel"].setText(text)
+            widget["sublabel"].setToolTip(capability_text(model.capabilities))
             widget["sublabel"].setObjectName("faint")
         widget["sublabel"].style().unpolish(widget["sublabel"])
         widget["sublabel"].style().polish(widget["sublabel"])
@@ -455,6 +468,7 @@ class ServerPage(BasePage):
         if mode and widget["row"]["mode"] != mode:
             widget["row"]["mode"] = mode
             self.settings.save()
+            self._update_summary()
             self._update_dirty_badge()
 
     def _refresh_plan_names(self) -> None:
@@ -508,6 +522,7 @@ class ServerPage(BasePage):
         dialog = ModelOptionsDialog(
             self, model_path=path, category=model.category, options=row_options(row),
             local_models=[m.rel_path for m in self.models], models_dir=self.settings.models_dir,
+            capabilities=model.capabilities,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.settings.set_row_options(path, dialog.result_options())
@@ -527,16 +542,40 @@ class ServerPage(BasePage):
         hw = self.hardware
         self.kpi_ram_value.setText(human_size(hw.ram_total))
         self.kpi_ram_label.setText(tr("Available: {size}").format(size=human_size(hw.ram_available)))
+        if hw.vram.shared:
+            self.kpi_vram_value.setText(human_size(hw.ram_total))
+            self.kpi_vram_label.setText(tr("Shared with system RAM"))
+            self.kpi_vram_tile.setToolTip(hw.vram_summary())
+        elif hw.vram.dedicated:
+            self.kpi_vram_value.setText(human_size(hw.vram.total))
+            self.kpi_vram_label.setText(tr("Available: {size}").format(size=human_size(hw.vram.available)))
+            self.kpi_vram_tile.setToolTip(hw.vram_summary())
+        else:
+            self.kpi_vram_value.setText("—")
+            self.kpi_vram_label.setText(tr("VRAM: unknown"))
+            self.kpi_vram_tile.setToolTip(hw.vram_summary())
         total = self._selected_total()
         self.kpi_models_value.setText(human_size(total) if total else "0 B")
         self.kpi_models_label.setText(tr("{n} selected").format(n=len(self.settings.rows)))
-        level, text = fit_assessment(total if total else None, hw.ram_total)
+        by_path = self._model_by_path()
+        entries: list[tuple[int | None, str, int]] = []
+        for row in self.settings.rows:
+            model = by_path.get(row["path"])
+            if model is None:
+                continue
+            cache_gb = int(row_options(row).get("cache_size") or 0)
+            extra = cache_gb * 1024**3
+            entries.append((model.size_bytes, str(row.get("mode", "CPU")), extra))
+        level, text = hw.fit_deployment(entries)
         tone = {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted")
         self.kpi_fit_badge.set(text, tone)
+        self.kpi_fit_badge.setToolTip(tr("Estimated from model weights plus 25% runtime overhead and the fixed KV cache size from OpenVINO options."))
         self.cpu_badge.set(tr("CPU · {cores} cores").format(cores=hw.cores), "teal")
         self.cpu_badge.setToolTip(hw.cpu_name)
         self.gpu_badge.set(tr("GPU · {status}").format(status=hw.gpu.text()), _hardware_tone(hw.gpu))
+        self.gpu_badge.setToolTip(hw.vram_summary())
         self.npu_badge.set(tr("NPU · {status}").format(status=hw.npu.text()), _hardware_tone(hw.npu))
+        self.npu_badge.setToolTip(tr("The NPU uses shared system RAM."))
         self._update_dirty_badge()
 
     def _update_dirty_badge(self) -> None:

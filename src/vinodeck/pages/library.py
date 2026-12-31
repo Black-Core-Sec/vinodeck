@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLab
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import icons
-from ..hardware import fit_assessment
+from ..capabilities import capability_badges
+from ..hardware import estimate_memory
 from ..i18n import tr
 from ..models import (CATEGORIES, LocalModel, quant_tone, remove_model_dir, remove_model_dir_as_root,
                       scan_models)
@@ -20,7 +21,7 @@ from ..tasks import Task
 from ..theme import to_qcolor
 from ..util import human_size, relative_time
 from ..widgets import (AppButton, Badge, Card, ConfirmDialog, EmptyState, IconButton, SelectableCard,
-                       apply_theme_tree, make_label)
+                       apply_theme_tree, capability_badge_grid, make_label)
 from .base import BasePage, clear_layout, divider, page_header
 
 
@@ -283,6 +284,10 @@ class LibraryPage(BasePage):
         layout.addWidget(cat_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         quant_text = model.quant or "—"
         layout.addWidget(Badge(quant_text, quant_tone(quant_text)), 0, Qt.AlignmentFlag.AlignVCenter)
+        for label, tone, tip in capability_badges(model.capabilities, include_context=False):
+            cap_badge = Badge(label, tone)
+            cap_badge.setToolTip(tip)
+            layout.addWidget(cap_badge, 0, Qt.AlignmentFlag.AlignVCenter)
         size = QLabel(human_size(model.size_bytes))
         size.setObjectName("mono")
         size.setMinimumWidth(72)
@@ -346,6 +351,11 @@ class LibraryPage(BasePage):
         self.detail_layout.addWidget(rel)
         self.detail_layout.addWidget(divider())
 
+        hw = self.window.hardware_info
+        if model.capabilities.has_badges():
+            self.detail_layout.addWidget(make_label(tr("CAPABILITIES"), "kpiLabel"))
+            self.detail_layout.addLayout(capability_badge_grid(model.capabilities, columns=3))
+
         # size box
         size_box = QFrame()
         size_box.setProperty("inset", True)
@@ -354,11 +364,24 @@ class LibraryPage(BasePage):
         size_layout.setSpacing(4)
         size_layout.addWidget(make_label(tr("SIZE ON DISK"), "kpiLabel"))
         size_layout.addWidget(make_label(human_size(model.size_bytes), "bigMetric"))
-        level, text = fit_assessment(model.size_bytes, self.window.hardware_info.ram_total)
-        fit = Badge(tr("{fit} · est. RAM {ram}").format(
-            fit=text, ram=human_size(int(model.size_bytes * 1.25))),
-            {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"))
+        estimated = estimate_memory(model.size_bytes)
+        level, text, _kind = hw.fit_for_mode(model.size_bytes, "CPU")
+        fit = Badge(tr("{fit} · est. RAM {ram}").format(fit=text, ram=human_size(estimated)),
+                    {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"))
+        fit.setToolTip(tr("Estimated from model weights plus 25% runtime overhead; KV cache is not included unless set in OpenVINO options."))
         size_layout.addWidget(fit, 0, Qt.AlignmentFlag.AlignLeft)
+        if hw.gpu.available or hw.vram.known:
+            gpu_level, gpu_text, gpu_kind = hw.fit_for_mode(model.size_bytes, "GPU")
+            if gpu_kind == "vram":
+                gpu_label = tr("{fit} · est. VRAM {vram}").format(fit=gpu_text, vram=human_size(estimated))
+            elif gpu_kind == "shared":
+                gpu_label = tr("{fit} · shared GPU memory {vram}").format(
+                    fit=gpu_text, vram=human_size(estimated))
+            else:
+                gpu_label = gpu_text
+            gpu_fit = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"))
+            gpu_fit.setToolTip(hw.vram_summary())
+            size_layout.addWidget(gpu_fit, 0, Qt.AlignmentFlag.AlignLeft)
         self.detail_layout.addWidget(size_box)
 
         grid = QGridLayout()

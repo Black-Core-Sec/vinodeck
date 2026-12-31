@@ -7,23 +7,28 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
                                QSpinBox, QVBoxLayout, QWidget)
 
+from ..capabilities import detect_draft_strategy
 from ..i18n import tr
 from ..model_options import (DEFAULT_MODEL_OPTIONS, DRAFT_DEVICES, KV_CACHE_PRECISIONS, PIPELINE_TYPES,
                              REASONING_PARSERS, TOOL_PARSERS, compact_model_options, draft_folder_ready,
                              has_mtp_head, normalize_model_options)
 from ..models import is_within
-from ..widgets import AppButton, ToggleRow, apply_theme_tree, make_label
+from ..widgets import AppButton, ToggleRow, apply_theme_tree, capability_badge_grid, make_label
 from .base import divider
+
+DRAFT_STRATEGY_LABELS = {"mtp": "MTP", "dflash": "DFlash", "eagle3": "EAGLE3", "fast_draft": "Fast Draft"}
 
 
 class ModelOptionsDialog(QDialog):
     """Edit OpenVINO generation features for one deployment row."""
 
     def __init__(self, parent, *, model_path: str, category: str = "", options: dict | None = None,
-                 local_models: list[str] | None = None, models_dir: str = ""):
+                 local_models: list[str] | None = None, models_dir: str = "",
+                 capabilities=None):
         super().__init__(parent)
         self.model_path = model_path
         self.models_dir = models_dir
+        self.capabilities = capabilities
         self._result: dict | None = None
         self.setWindowTitle(tr("OpenVINO options"))
         self.setModal(True)
@@ -41,6 +46,8 @@ class ModelOptionsDialog(QDialog):
         if category:
             outer.addWidget(make_label(tr("Generation features apply to this model in the deployment. "
                                           "Restart the server to apply changes."), "muted", wrap=True))
+        if capabilities is not None and capabilities.has_badges():
+            outer.addLayout(capability_badge_grid(capabilities, columns=4))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -207,6 +214,7 @@ class ModelOptionsDialog(QDialog):
 
         self._populate(normalize_model_options(options))
         self.spec_combo.currentIndexChanged.connect(lambda _i: self._sync_spec_visibility())
+        self.draft_combo.currentTextChanged.connect(lambda _t: self._sync_spec_visibility())
         self._sync_spec_visibility()
         palette = getattr(parent, "palette_obj", None)
         if palette is None and parent is not None:
@@ -307,10 +315,20 @@ class ModelOptionsDialog(QDialog):
                 self.spec_hint.setText(tr("MTP needs openvino_mtp_model.xml in the model folder, but this model "
                                           "does not have it. Choose another export or use a draft model."))
         elif mode == "draft":
-            self.spec_hint.setText(tr("Select a local draft model folder. DFlash uses a dedicated draft export for "
-                                      "this target model; EAGLE3 uses a head; Fast Draft uses a small LLM. "
-                                      "OVMS detects the strategy from the model files. Request parameters "
-                                      "(num_assistant_tokens) are set in the Playground."))
+            draft_path = self.draft_combo.currentText().strip()
+            strategy = ""
+            if draft_path and self.models_dir:
+                strategy = detect_draft_strategy(Path(self.models_dir) / draft_path)
+            if strategy:
+                label = DRAFT_STRATEGY_LABELS.get(strategy, strategy)
+                self.spec_hint.setText(tr("Detected draft strategy: {strategy}. OVMS picks the strategy from the "
+                                          "model files. Request parameters (num_assistant_tokens) are set in the "
+                                          "Playground.").format(strategy=label))
+            else:
+                self.spec_hint.setText(tr("Select a local draft model folder. DFlash uses a dedicated draft export for "
+                                          "this target model; EAGLE3 uses a head; Fast Draft uses a small LLM. "
+                                          "OVMS detects the strategy from the model files. Request parameters "
+                                          "(num_assistant_tokens) are set in the Playground."))
         else:
             self.spec_hint.setText(tr("One token per model pass. Speculative decoding is off for this model."))
 

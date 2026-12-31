@@ -7,9 +7,10 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QT
                             Signal)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen)
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import icons
+from .capabilities import capability_badges
 from .i18n import tr
 from .theme import DARK, Palette, to_qcolor
 
@@ -58,6 +59,19 @@ def set_badge(label: QLabel, text: str, tone: str | None = None) -> None:
     if tone is not None and label.property("tone") != tone:
         label.setProperty("tone", tone)
         repolish(label)
+
+
+def capability_badge_grid(caps, *, columns: int = 3, include_context: bool = True) -> QGridLayout:
+    """Grid of Badge widgets (label + tooltip) describing model capabilities."""
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setHorizontalSpacing(6)
+    grid.setVerticalSpacing(6)
+    for index, (label, tone, tip) in enumerate(capability_badges(caps, include_context=include_context)):
+        badge = Badge(label, tone)
+        badge.setToolTip(tip)
+        grid.addWidget(badge, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft)
+    return grid
 
 
 _ICON_COLOR_ATTR = {

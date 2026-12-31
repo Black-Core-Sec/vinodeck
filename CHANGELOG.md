@@ -7,6 +7,32 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+### Added
+
+- **Бейджи возможностей моделей.** В библиотеке (карточки и панель деталей), каталоге Hugging Face (до скачивания) и
+  строках моделей на странице сервера показываются возможности: **MTP**, **DFlash**, **EAGLE3**, **Fast Draft**,
+  **Vision**, **Reasoning**, **Tools** и длина контекста. MTP определяется по файлу `openvino_mtp_model.xml`, а
+  DFlash/EAGLE3 — по метаданным `rt_info` в `openvino_model.xml` тем же способом, что и в OVMS; для каталога
+  дополнительно используется список файлов репозитория. Reasoning, Tools, контекст и Vision — эвристика по имени,
+  тегам, `config.json` и шаблону чата, что явно указано в подсказках к бейджам.
+- **Память GPU наряду с RAM.** На странице сервера добавлена плитка видеопамяти GPU, а в библиотеке и каталоге —
+  оценка размещения в памяти GPU помимо RAM. Выделенная VRAM читается из sysfs DRM (`lmem_total_bytes` /
+  `mem_info_vram_total`), для встроенного GPU и NPU показывается общая системная память. Оценка на сервере
+  учитывает выбранный для каждой модели ускоритель и фиксированный размер KV-кэша из параметров OpenVINO.
+- **Диалог «Параметры OpenVINO».** Показывает бейджи возможностей модели и определённую стратегию выбранной
+  черновой модели (MTP, DFlash, EAGLE3, Fast Draft).
+- **Локализация и тесты.** Русский каталог пополнен (625 строк), добавлены офлайн-тесты определения возможностей,
+  чтения VRAM из sysfs, оценки размещения по ускорителям и GUI-бейджей — всего 165 тестов.
+
+### Fixed
+
+- **Строки моделей на странице сервера.** `_build_row` возвращал `QFrame` вместо словаря виджетов, из-за чего
+  переключение модели или ускорителя в строке и обновление плана API ID могли падать с `TypeError`. Теперь
+  возвращается словарь, а в контейнер добавляется его `frame`; переключение ускорителя сразу пересчитывает оценку
+  памяти.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added
@@ -94,7 +120,8 @@
 - **Качество.** Набор pytest-тестов (backend, каталог HF, API-клиент, локализация, offscreen-GUI, брендинг и
   версионирование), CI и workflow релиза GitHub Actions, скрипт `tools/bump_version.py`.
 
-[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.1.0
 [1.0.3]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.2

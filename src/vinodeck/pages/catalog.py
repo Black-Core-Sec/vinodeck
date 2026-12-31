@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QSizePolicy, QStyle, QStyledItemDelegate, QTableView, QVBoxLayout, QWidget)
 
 from .. import config
+from ..capabilities import capability_text
 from ..hf_catalog import (CatalogError, CatalogModel, cached_detail, fetch_catalog, fetch_model_details,
                           model_supports_pull, normalize_repo_input, read_cached_catalog)
-from ..hardware import fit_assessment
+from ..hardware import estimate_memory
 from ..i18n import tr
 from ..models import CATEGORIES, TASKS, detect_category, detect_quant, quant_tone
 from ..runtime import friendly_docker_error, is_noise_line, pull_progress_from_line
@@ -21,7 +22,7 @@ from ..tasks import Task
 from ..theme import to_qcolor
 from ..util import command_preview, human_count, human_size, relative_time, shorten
 from ..widgets import (AppButton, Badge, Card, EmptyState, IconButton, SegmentedControl, apply_theme_tree,
-                       make_label)
+                       capability_badge_grid, make_label)
 from .base import BasePage, clear_layout, divider, page_header
 
 QUANT_FILTERS = ("", "INT4", "INT8", "FP16", "BF16", "FP32", "W8A16", "W4A16", "NF4", "MXFP4")
@@ -158,8 +159,11 @@ class CatalogDelegate(QStyledItemDelegate):
             painter.setFont(sub_font)
             painter.setPen(faint)
             fm2 = QFontMetrics(sub_font)
-            sub = fm2.elidedText(model.author + ("" if model.official else "  ·  community"),
-                                 Qt.TextElideMode.ElideRight, rect.width() - 26)
+            sub_text = model.author + ("" if model.official else "  ·  community")
+            caps_text = capability_text(model.capabilities, include_context=False)
+            if caps_text:
+                sub_text += "  ·  " + caps_text
+            sub = fm2.elidedText(sub_text, Qt.TextElideMode.ElideRight, rect.width() - 26)
             painter.drawText(rect.adjusted(14, rect.height() // 2 - 1, -10, -5),
                              int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), sub)
         elif col in (1, 2):
@@ -680,23 +684,39 @@ class CatalogPage(BasePage):
         self._pending_details.discard(repo_id)
         size = details.get("size") if isinstance(details, dict) else None
         gated = bool(details.get("gated")) if isinstance(details, dict) else False
+        file_caps = details.get("capabilities") if isinstance(details, dict) else None
         for m in self.all_models:
             if m.id == repo_id:
                 if isinstance(size, int) and size > 0:
                     m.size_bytes = size
                 m.gated = gated
+                if isinstance(file_caps, dict):
+                    if file_caps.get("mtp"):
+                        m.capabilities.mtp = True
+                    if file_caps.get("draft") in ("dflash", "eagle3"):
+                        m.capabilities.draft = str(file_caps["draft"])
                 break
         for m in self.models:
             if m.id == repo_id:
                 if isinstance(size, int) and size > 0:
                     m.size_bytes = size
                 m.gated = gated
+                if isinstance(file_caps, dict):
+                    if file_caps.get("mtp"):
+                        m.capabilities.mtp = True
+                    if file_caps.get("draft") in ("dflash", "eagle3"):
+                        m.capabilities.draft = str(file_caps["draft"])
                 break
         self.model.layoutChanged.emit()
         if self.selected_id == repo_id and self.detail_model and self.detail_model.id == repo_id:
             if isinstance(size, int) and size > 0:
                 self.detail_model.size_bytes = size
             self.detail_model.gated = gated
+            if isinstance(file_caps, dict):
+                if file_caps.get("mtp"):
+                    self.detail_model.capabilities.mtp = True
+                if file_caps.get("draft") in ("dflash", "eagle3"):
+                    self.detail_model.capabilities.draft = str(file_caps["draft"])
             self._render_detail(self.detail_model)
 
     def _show_detail_placeholder(self) -> None:
@@ -754,6 +774,11 @@ class CatalogPage(BasePage):
         self.detail_layout.addLayout(repo_row)
         self.detail_layout.addWidget(divider())
 
+        hw = self.window.hardware_info
+        if m.capabilities.has_badges():
+            self.detail_layout.addWidget(make_label(tr("CAPABILITIES"), "kpiLabel"))
+            self.detail_layout.addLayout(capability_badge_grid(m.capabilities, columns=3))
+
         # size + fit
         size_box = QFrame()
         size_box.setProperty("inset", True)
@@ -765,14 +790,26 @@ class CatalogPage(BasePage):
         size_layout.addWidget(self.size_value)
         size_layout.addWidget(self.size_caption)
         self.fit_badge = Badge(tr("Loading size…") if m.size_bytes is None else "", "muted")
-        level, text = fit_assessment(m.size_bytes, self.window.hardware_info.ram_total)
+        level, text, _kind = hw.fit_for_mode(m.size_bytes, "CPU")
         if m.size_bytes is None:
             self.fit_badge.set(tr("Computing memory fit…") if m.id in self._pending_details else tr("Size unknown"), "muted")
         else:
             self.fit_badge.set(tr("Est. RAM: {size} · {fit}").format(
-                size=human_size(int(m.size_bytes * 1.25)), fit=text),
+                size=human_size(estimate_memory(m.size_bytes)), fit=text),
                 {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"))
         size_layout.addWidget(self.fit_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        if m.size_bytes is not None and (hw.gpu.available or hw.vram.known):
+            gpu_level, gpu_text, gpu_kind = hw.fit_for_mode(m.size_bytes, "GPU")
+            estimated = estimate_memory(m.size_bytes)
+            if gpu_kind == "vram":
+                gpu_label = tr("Est. VRAM: {size} · {fit}").format(size=human_size(estimated), fit=gpu_text)
+            elif gpu_kind == "shared":
+                gpu_label = tr("Est. GPU shared: {size} · {fit}").format(size=human_size(estimated), fit=gpu_text)
+            else:
+                gpu_label = gpu_text
+            self.gpu_fit_badge = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"))
+            self.gpu_fit_badge.setToolTip(hw.vram_summary())
+            size_layout.addWidget(self.gpu_fit_badge, 0, Qt.AlignmentFlag.AlignLeft)
         self.detail_layout.addWidget(size_box)
 
         # stats

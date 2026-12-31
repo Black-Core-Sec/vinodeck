@@ -46,8 +46,10 @@
   (`CPU`, `GPU`, `NPU`, `MULTI`) и API ID.
 - Кнопки **Запустить сервер / Остановить / Перезапустить**, переключатели «Только localhost» и «Подробный журнал»,
   проверка API и просмотр журнала контейнера.
-- Карточка **Ресурсы и ускорители**: оперативная память, суммарный вес выбранных моделей, оценка поместится ли они в
-  RAM, обнаруженные Intel GPU / NPU и рекомендация режима.
+- Карточка **Ресурсы и ускорители**: системная RAM и видеопамять GPU (выделенная VRAM или общая память для
+  встроенной графики), суммарный вес выбранных моделей, оценка размещения с учётом выбранных ускорителей и
+  фиксированного KV-кэша, обнаруженные Intel GPU / NPU и рекомендация режима. Для встроенного GPU и NPU
+  используется формулировка «общая память GPU»: физически это та же системная RAM.
 - Определение ОС и ускорителей: приложение само находит `/dev/dri` и `/dev/accel`, добавляет устройства в контейнер
   и нужные группы доступа.
 - Панель **Консоль** внизу окна показывает выполняемые команды Docker и ход загрузки моделей, её можно свернуть.
@@ -74,13 +76,28 @@
 (`num_assistant_tokens`) и древовидная генерация EAGLE3 (`branching_factor`, `tree_depth`). Возможности требуют
 образа OVMS с поддержкой спекулятивного декодирования (см. документацию `openvinotoolkit/model_server`).
 
+### Возможности моделей и память GPU
+
+- **Бейджи возможностей** показываются в карточках и панели деталей библиотеки, в каталоге (до скачивания) и в
+  строках моделей на странице сервера:
+  - **MTP** — в папке модели найден `openvino_mtp_model.xml` (точный маркер OVMS);
+  - **DFlash**, **EAGLE3**, **Fast Draft** — стратегия черновой модели определяется по метаданным `rt_info` в
+    `openvino_model.xml` или по имени папки/репозитория; для MTP из каталога используется список файлов репозитория;
+  - **Vision**, **Reasoning**, **Tools**, **Context N K** — эвристика по названию, тегам Hugging Face, `config.json`
+    и шаблону чата. В подсказке к бейджу честно указано, что это оценка по метаданным, а не гарантия.
+- **Оценка памяти** учитывает и RAM, и память GPU: для дискретной видеокарты читается `lmem_total_bytes` /
+  `mem_info_vram_total` из sysfs DRM, для встроенной графики и NPU показывается общая системная память. В оценку
+  входят веса модели с запасом 25% и (на странице сервера) фиксированный размер KV-кэша из параметров OpenVINO.
+  Если объём определить не удалось, выводится «VRAM неизвестна».
+
 ### Каталог моделей
 
 - Каталог готовых OpenVINO-моделей с Hugging Face: вкладки **Официальные OpenVINO** и **Сообщество**, поиск,
   фильтры по категориям (LLM / Чат, Эмбеддинги, Реранжирование, Речь в текст, Текст в речь, Компьютерное зрение и
   др.), точности (INT4, INT8, FP16…) и сортировка.
-- Карточка модели: размер загрузки, оценка потребления RAM и вердикт «помещается в RAM», задача OVMS, число
-  скачиваний и дата обновления.
+- Карточка модели: размер загрузки, бейджи возможностей (MTP, DFlash/EAGLE3/Fast Draft, Vision, Reasoning, Tools,
+  контекст), оценка потребления RAM и памяти GPU с вердиктом «помещается», задача OVMS, число скачиваний и дата
+  обновления.
 - Загрузка выполняется официальным образом OVMS (`--pull`), поэтому файлы сразу конвертируются в OpenVINO IR и
   оптимизируются; прогресс виден в таблице и в консоли.
 - Кнопка **Свой репозиторий**: можно скачать произвольную модель с Hugging Face по `author/name` или ссылке.
@@ -89,7 +106,8 @@
 
 ### Локальная библиотека
 
-- Все модели в папке моделей (`~/models` по умолчанию): размеры, категория, точность, API ID, файлы, дата изменения.
+- Все модели в папке моделей (`~/models` по умолчанию): размеры, категория, точность, API ID, файлы, дата изменения,
+  бейджи возможностей и оценка размещения в RAM и памяти GPU.
 - Сводка: количество моделей, занятое место, свободное место на диске.
 - Действия: **Использовать в сервере** (добавить в развёртывание), открыть папку, удалить модель (с подтверждением и
   защитой от удаления вне библиотеки).
@@ -115,22 +133,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.1.0 — `VinoDeck-1.1.0-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.2.0 — `VinoDeck-1.2.0-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.1.0-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.1.0-x86_64.AppImage
-./VinoDeck-1.1.0-x86_64.AppImage
+sha256sum -c VinoDeck-1.2.0-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.2.0-x86_64.AppImage
+./VinoDeck-1.2.0-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.1.0-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.2.0-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.1.0-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.2.0-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -150,7 +168,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.1.0-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.1.0-x86_64.AppImage --appimage-extract
+./VinoDeck-1.2.0-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -203,9 +221,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.1.0**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.2.0**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.1.0». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.2.0». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -216,7 +234,7 @@ docker run --rm hello-world
   git push --follow-tags origin main
   ```
 
-  Либо коротко: `make release VERSION=1.1.0 && git push --follow-tags origin main`.
+  Либо коротко: `make release VERSION=1.2.0 && git push --follow-tags origin main`.
 - **GitHub Actions:**
   - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
     (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
@@ -340,22 +358,24 @@ PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, �
 python -m pytest tests
 ```
 
-Набор из 150 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор из 165 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки, оценка
   аппаратных ускорителей, команды Docker/Podman, разбор прогресса загрузки, генерация развёртывания (графы,
   IR, `--configure`), нормализация и сводка параметров OpenVINO, патчинг `LLMCalculatorOptions`, проверка
-  MTP/DFlash, манифест, согласованность имени и упаковки (VinoDeck / `vinodeck`);
+  MTP/DFlash, манифест, согласованность имени и упаковки (VinoDeck / `vinodeck`), определение возможностей моделей
+  (маркеры `rt_info`, MTP, эвристики), чтение VRAM из sysfs и оценка размещения по ускорителям;
 - `tests/test_hf_catalog.py` — нормализация каталога Hugging Face, кэширование, устаревший кэш при лимитах,
-  размеры моделей (сеть замокана);
+  размеры моделей и возможности из списка файлов репозитория (сеть замокана);
 - `tests/test_api_client.py` — клиент OVMS против локального тестового HTTP-сервера: SSE-поток, `reasoning_content`,
   UTF-8 без charset, `extra_body` для спекулятивного декодирования, отмена, эмбеддинги, ошибки, ожидание готовности;
 - `tests/test_i18n.py` — полнота русского каталога (каждая строка `tr(...)` переведена, плейсхолдеры совпадают),
   переключение языка;
 - `tests/test_gui.py` — дымовые тесты интерфейса: все пять страниц, темы, русский язык, выбор модели в каталоге,
   офлайн-песочница, диалог «Параметры OpenVINO» (MTP, черновая модель, валидация), сводка параметров в строке
-  сервера, параметры спекулятивного декодирования в песочнице, настройки, снимок окна;
+  сервера, бейджи возможностей и VRAM в библиотеке, каталоге и на сервере, параметры спекулятивного декодирования
+  в песочнице, настройки, снимок окна;
 - `tests/test_versioning.py` — SemVer-версия как единственный источник, динамическая версия в `pyproject.toml`,
   синхронность `CHANGELOG.md`, `tools/bump_version.py` (patch/minor/major, dry-run, коммит и тег, ошибки ввода),
   наличие CI/release-workflow.
@@ -392,10 +412,11 @@ src/vinodeck/
   hf_catalog.py     клиент Hugging Face, кэш каталога и размеров
   api_client.py     OpenAI-совместимый клиент OVMS (SSE-чат, эмбеддинги, готовность)
   models.py         сканирование и классификация локальных моделей
-  hardware.py       CPU/RAM, Intel GPU/NPU, оценка размещения моделей
+  capabilities.py   определение возможностей моделей: MTP, DFlash/EAGLE3, Vision, Reasoning, Tools, контекст
+  hardware.py       CPU/RAM/VRAM, Intel GPU/NPU, оценка размещения моделей
   server_state.py   снимок состояния сервера и развёртывания
   config.py         настройки и XDG-пути
-  i18n.py + locale/ru.json   локализация (475+ строк)
+  i18n.py + locale/ru.json   локализация (625 строк)
   theme.py, widgets.py, icons.py, resources.py, tasks.py, util.py
 assets/             иконка, шрифты Inter и JetBrains Mono (OFL)
 packaging/          spec PyInstaller, AppRun, .desktop, build-appimage.sh

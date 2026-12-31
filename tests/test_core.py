@@ -12,8 +12,12 @@ from vinodeck.config import Settings
 from vinodeck.deployment import (DeploymentError, DeploymentInfo, build_deployment, graph_with_device,
                                   llm_fields_from_options, load_manifest, patch_llm_options, patch_subconfig,
                                   save_manifest)
-from vinodeck.hardware import (HardwareInfo, AcceleratorStatus, device_groups_for, evaluate_accelerator,
-                                fit_assessment, mode_choices, read_pci_devices)
+from vinodeck.capabilities import (ModelCapabilities, capability_badges, capabilities_from_files,
+                                   capability_text, detect_draft_strategy, heuristic_capabilities,
+                                   rt_info_strategy)
+from vinodeck.hardware import (HardwareInfo, AcceleratorStatus, VramInfo, device_groups_for,
+                                estimate_memory, evaluate_accelerator, fit_assessment, fit_estimate,
+                                mode_choices, read_gpu_memory, read_pci_devices)
 from vinodeck.model_options import (DEFAULT_MODEL_OPTIONS, compact_model_options, normalize_model_options,
                                      options_summary, row_options)
 from vinodeck.models import (classify_graph, deployment_names, detect_category, detect_quant, is_within,
@@ -264,6 +268,205 @@ class TestHardware:
 
     def test_device_groups_skips_root_and_current(self, tmp_path):
         assert device_groups_for([str(tmp_path / "missing")]) == []
+
+    def test_read_gpu_memory_dedicated(self, tmp_path):
+        dev = tmp_path / "card0" / "device"
+        dev.mkdir(parents=True)
+        (dev / "mem_info_vram_total").write_text(str(8 * 1024**3))
+        (dev / "mem_info_vram_used").write_text(str(2 * 1024**3))
+        info = read_gpu_memory(str(tmp_path))
+        assert info.dedicated is True and info.shared is False and info.known is True
+        assert info.total == 8 * 1024**3 and info.used == 2 * 1024**3 and info.available == 6 * 1024**3
+
+    def test_read_gpu_memory_lmem_and_tiles(self, tmp_path):
+        dev = tmp_path / "card1" / "device"
+        (dev / "tile0").mkdir(parents=True)
+        (dev / "tile0" / "lmem_total_bytes").write_text(str(4 * 1024**3))
+        (dev / "tile0" / "lmem_used_bytes").write_text(str(1024**3))
+        info = read_gpu_memory(str(tmp_path))
+        assert info.dedicated is True and info.total == 4 * 1024**3
+        assert info.available == 3 * 1024**3 and info.used == 1024**3
+
+    def test_read_gpu_memory_shared_and_absent(self, tmp_path):
+        (tmp_path / "card0" / "device").mkdir(parents=True)
+        # connector entries such as card0-eDP-1 must be ignored
+        (tmp_path / "card0-eDP-1").mkdir()
+        info = read_gpu_memory(str(tmp_path))
+        assert info.known is True and info.shared is True and info.dedicated is False
+        assert info.total == 0
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        missing = read_gpu_memory(str(empty))
+        assert missing.known is False and missing.shared is False and missing.dedicated is False
+        assert missing.text() == "unknown"
+
+    def test_estimate_and_fit_estimate(self):
+        assert estimate_memory(None) == 0
+        assert estimate_memory(1000) == 1250
+        assert estimate_memory(1000, cache_gb=1) == 1250 + 1024**3
+        assert fit_estimate(None, 8 * 1024**3)[0] == "unknown"
+        assert fit_estimate(4 * 1024**3, 8 * 1024**3, "vram")[0] == "fits"
+        assert fit_estimate(6 * 1024**3, 8 * 1024**3, "vram")[0] == "tight"
+        assert fit_estimate(10 * 1024**3, 8 * 1024**3, "vram")[0] == "too_big"
+        assert fit_estimate(4 * 1024**3, 0, "vram") == ("unknown", "VRAM unknown")
+        assert "shared" in fit_estimate(4 * 1024**3, 8 * 1024**3, "shared")[1].lower()
+
+    def test_fit_for_mode_vram_shared_unknown(self):
+        gi = 1024**3
+        dedicated = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                                 gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+                                 vram=VramInfo(total=8 * gi, available=6 * gi, known=True, name="Intel Arc"))
+        assert dedicated.gpu_memory_kind() == "vram"
+        assert dedicated.fit_for_mode(4 * gi, "CPU") == ("fits", "Fits in RAM", "ram")
+        assert dedicated.fit_for_mode(4 * gi, "GPU") == ("fits", "Fits in VRAM", "vram")
+        assert dedicated.fit_for_mode(6 * gi, "GPU")[0] == "tight"
+        assert dedicated.fit_for_mode(8 * gi, "GPU") == ("too_big", "Larger than VRAM", "vram")
+        multi = dedicated.fit_for_mode(4 * gi, "GPU")[0], dedicated.fit_for_mode(4 * gi, "MULTI")
+        assert multi[1] == ("fits", "Fits in RAM and VRAM", "multi")
+        assert dedicated.fit_for_mode(30 * gi, "CPU")[0] == "too_big"
+
+        shared = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                              gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+                              vram=VramInfo(shared=True, known=True))
+        assert shared.gpu_memory_kind() == "shared"
+        level, text, kind = shared.fit_for_mode(4 * gi, "GPU")
+        assert kind == "shared" and level == "fits" and "shared" in text.lower()
+        assert shared.fit_for_mode(4 * gi, "NPU")[2] == "shared"
+
+        unknown = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                               gpu=AcceleratorStatus("GPU", True, "ok", "Intel"), vram=VramInfo())
+        assert unknown.gpu_memory_kind() == "unknown"
+        assert unknown.fit_for_mode(4 * gi, "GPU") == ("unknown", "VRAM unknown", "vram")
+        # MULTI still checks RAM when VRAM is unknown
+        assert unknown.fit_for_mode(4 * gi, "MULTI")[2] == "ram"
+
+    def test_fit_deployment_combines_modes(self):
+        gi = 1024**3
+        dedicated = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                                 gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+                                 vram=VramInfo(total=8 * gi, available=6 * gi, known=True))
+        assert dedicated.fit_deployment([]) == ("unknown", "Size unknown")
+        assert dedicated.fit_deployment([(4 * gi, "GPU", 0)]) == ("fits", "Fits in VRAM")
+        assert dedicated.fit_deployment([(6 * gi, "GPU", 0), (12 * gi, "GPU", 0)])[0] == "too_big"
+        mixed = dedicated.fit_deployment([(4 * gi, "CPU", 0), (4 * gi, "GPU", 0)])
+        assert mixed == ("fits", "Fits in RAM and VRAM")
+        # fixed KV cache adds to the estimate
+        assert dedicated.fit_deployment([(2 * gi, "GPU", 7 * gi)])[0] == "too_big"
+        unknown = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                               gpu=AcceleratorStatus("GPU", True, "ok", "Intel"), vram=VramInfo())
+        assert unknown.fit_deployment([(1 * gi, "GPU", 0)]) == ("unknown", "VRAM unknown")
+        assert unknown.fit_deployment([(1 * gi, "CPU", 0), (1 * gi, "GPU", 0)]) == (
+            "unknown", "Fits in RAM · VRAM unknown")
+        shared = HardwareInfo(ram_total=16 * gi, ram_available=8 * gi,
+                              gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+                              vram=VramInfo(shared=True, known=True))
+        assert shared.fit_deployment([(4 * gi, "GPU", 0)])[0] == "fits"
+        assert shared.fit_deployment([(12 * gi, "CPU", 0), (4 * gi, "GPU", 0)])[0] == "too_big"
+
+
+# --------------------------------------------------------------------------- capabilities
+class TestCapabilities:
+    def test_rt_info_strategy(self, tmp_path):
+        def make(name: str, body: str) -> Path:
+            folder = tmp_path / name
+            folder.mkdir()
+            (folder / "openvino_model.xml").write_text(
+                f"<net>\n<rt_info>\n{body}\n</rt_info>\n</net>\n", encoding="utf-8")
+            return folder
+
+        dflash = make("dflash", '<layer name="dflash_mode" value="True"/>\n'
+                                '<layer name="eagle3_mode" value="True"/>')
+        eagle3 = make("eagle3", '<layer name="eagle3_mode" value="True"/>')
+        plain = make("plain", '<layer name="other" value="1"/>')
+        assert rt_info_strategy(dflash / "openvino_model.xml") == "dflash"  # DFlash wins
+        assert rt_info_strategy(eagle3 / "openvino_model.xml") == "eagle3"
+        assert rt_info_strategy(plain / "openvino_model.xml") == ""
+        assert (tmp_path / "missing.xml").is_file() is False
+        assert rt_info_strategy(tmp_path / "missing.xml") == ""
+
+        assert detect_draft_strategy(dflash) == "dflash"
+        assert detect_draft_strategy(eagle3) == "eagle3"
+        assert detect_draft_strategy(plain) == "fast_draft"
+        mtp = tmp_path / "mtp"
+        mtp.mkdir()
+        (mtp / "openvino_mtp_model.xml").write_text("<net/>")
+        assert detect_draft_strategy(mtp) == "mtp"
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert detect_draft_strategy(empty) == ""
+
+    def test_heuristics_and_files(self):
+        caps = heuristic_capabilities("OpenVINO/Qwen3-8B-int4-ov", tags=[],
+                                      config={"max_position_embeddings": 32768}, template="")
+        assert caps["reasoning"] is True and caps["tools"] is True and caps["context_length"] == 32768
+        plain = heuristic_capabilities("org/tiny-encoder", tags=["feature-extraction"],
+                                       config={"model_type": "bert"}, template="")
+        assert plain == {"reasoning": False, "tools": False, "context_length": 0, "vision": False}
+        vision = heuristic_capabilities("org/llava", tags=[], config={"vision_config": {"depth": 1}})
+        assert vision["vision"] is True
+        templated = heuristic_capabilities("org/unknown", tags=[],
+                                           template="{% if tools %}<think>tool_call</think>{% endif %}")
+        assert templated["reasoning"] is True and templated["tools"] is True
+        assert heuristic_capabilities("org/x", tags=["reasoning", "tool-calling"])["reasoning"] is True
+
+        assert capabilities_from_files(["openvino_model.xml", "openvino_mtp_model.xml"]) == {"mtp": True}
+        assert capabilities_from_files(["openvino_model.xml"]) == {}
+        assert capabilities_from_files(["weights/eagle3_model.bin"]) == {"draft": "eagle3"}
+
+    def test_scan_models_detects_capabilities(self, tmp_path):
+        models = tmp_path / "models"
+        mtp = models / "OpenVINO" / "Qwen3-32B-mtp-int4-ov"
+        mtp.mkdir(parents=True)
+        (mtp / "graph.pbtxt").write_text('calculator: "LLMCalculator"', encoding="utf-8")
+        (mtp / "openvino_mtp_model.xml").write_text("<net/>")
+        draft = models / "OpenVINO" / "qwen3-dflash-draft-int4-ov"
+        draft.mkdir(parents=True)
+        (draft / "openvino_model.xml").write_text(
+            '<net>\n<rt_info>\n<layer name="dflash_mode" value="True"/>\n</rt_info>\n</net>\n',
+            encoding="utf-8")
+        (draft / "openvino_model.bin").write_bytes(b"0")
+        configured = models / "OpenVINO" / "Qwen3-4B-ov"
+        configured.mkdir(parents=True)
+        (configured / "openvino_model.xml").write_text("<net/>", encoding="utf-8")
+        (configured / "config.json").write_text(json.dumps({
+            "model_type": "qwen3", "max_position_embeddings": 32768, "vision_config": {"depth": 1},
+        }), encoding="utf-8")
+        (configured / "tokenizer_config.json").write_text(json.dumps({
+            "chat_template": "{% if tools %}<tool_call>{% endif %}<think></think>",
+        }), encoding="utf-8")
+        plain = models / "org" / "encoder"
+        plain.mkdir(parents=True)
+        (plain / "m.xml").write_text("<net/>")
+        (plain / "m.bin").write_bytes(b"0")
+
+        found = {m.rel_path: m for m in scan_models(models)}
+        assert found["OpenVINO/Qwen3-32B-mtp-int4-ov"].capabilities.mtp is True
+        assert found["OpenVINO/Qwen3-32B-mtp-int4-ov"].capabilities.draft == "mtp"
+        assert found["OpenVINO/Qwen3-32B-mtp-int4-ov"].capabilities.llm is True
+        d = found["OpenVINO/qwen3-dflash-draft-int4-ov"].capabilities
+        assert d.draft == "dflash" and d.mtp is False and d.llm is False
+        c = found["OpenVINO/Qwen3-4B-ov"].capabilities
+        assert c.llm is True and c.vision is True and c.reasoning is True and c.tools is True
+        assert c.context_length == 32768 and c.draft == ""
+        e = found["org/encoder"].capabilities
+        assert e.llm is False and e.has_badges() is False
+        assert found["OpenVINO/Qwen3-32B-mtp-int4-ov"].as_dict()["capabilities"]["mtp"] is True
+
+    def test_badges_and_roundtrip(self):
+        caps = ModelCapabilities(mtp=True, draft="mtp", llm=True, vision=True, reasoning=True, tools=True,
+                                 context_length=131072)
+        labels = [label for label, _tone, _tip in capability_badges(caps)]
+        assert labels == ["MTP", "Vision", "Reasoning", "Tools", "Context 128K"]
+        assert "Context 128K" not in capability_text(caps, include_context=False)
+        dflash = ModelCapabilities(draft="dflash")
+        assert capability_badges(dflash)[0][0] == "DFlash"
+        assert capability_badges(ModelCapabilities(draft="eagle3"))[0][0] == "EAGLE3"
+        assert capability_badges(ModelCapabilities(draft="fast_draft"))[0][0] == "Fast Draft"
+        assert capability_badges(ModelCapabilities(context_length=2048))[0][0] == "Context 2K"
+        assert capability_badges(ModelCapabilities(context_length=512))[0][0] == "Context 512"
+        assert ModelCapabilities.from_dict(caps.to_dict()) == caps
+        assert ModelCapabilities.from_dict({"mtp": 1, "draft": "bogus", "context_length": "bad"}) == ModelCapabilities(mtp=True)
+        assert ModelCapabilities.from_dict(None) == ModelCapabilities()
 
 
 # --------------------------------------------------------------------------- runtime
