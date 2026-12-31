@@ -253,6 +253,7 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleS
 QLineEdit:disabled, QPlainTextEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: {p.faint}; background: {p.surface}; }}
 QLineEdit#searchInput {{ padding: 9px 12px; }}
 QLineEdit#pathInput {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 12px; }}
+QLineEdit#aliasInput {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 12px; }}
 QComboBox::drop-down {{ border: none; width: 28px; background: transparent; }}
 QComboBox::down-arrow {{ {arrow_rule} }}
 QComboBox QAbstractItemView {{ background: {p.surface_alt}; border: 1px solid {p.border_hi}; padding: 4px; selection-background-color: {p.accent_soft}; selection-color: {p.text}; outline: 0; }}

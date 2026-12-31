@@ -451,6 +451,69 @@ def test_server_page_edit_options_saves_and_shows_summary(window, qapp, isolated
     assert "options" not in window.settings.rows[1]
 
 
+def test_server_page_model_alias_persists_and_follows_model_switch(window, qapp, isolated_env):
+    from PySide6.QtWidgets import QLabel
+
+    from vinodeck.config import Settings
+    from vinodeck.widgets import Badge
+
+    models = isolated_env / "models"
+    for rel in ("OpenVINO/llm-one", "OpenVINO/llm-two"):
+        folder = models / rel
+        folder.mkdir(parents=True)
+        (folder / "graph.pbtxt").write_text(
+            'node {\n  calculator: "HttpLLMCalculator"\n  node_options: {\n'
+            '    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {\n'
+            '      models_path: "./",\n      device: "CPU",\n    }\n  }\n}\n', encoding="utf-8")
+    window.settings.add_row("OpenVINO/llm-one", "CPU")
+    page = window.pages["server"]
+    page.refresh_local_models()
+    window.show_page("server")
+    _wait(qapp, 120)
+
+    widget = page.row_widgets[0]
+    edit = widget["alias_edit"]
+    assert edit.placeholderText() == "Alias, auto: llm-one"
+    edit.setText(" llm model! ")
+    edit.editingFinished.emit()
+    _wait(qapp, 60)
+    assert edit.text() == "llm_model"
+    assert window.settings.rows[0]["alias"] == "llm_model"
+    assert Settings.load().rows[0]["alias"] == "llm_model"
+    sublabels = [lbl.text() for lbl in page.findChildren(QLabel) if "API id:" in lbl.text()]
+    assert any("API id: llm_model" in text for text in sublabels)
+    assert "llm_model" in [badge.text() for badge in page.findChildren(Badge)]
+
+    # Swapping the model keeps the alias so coding agents keep the same model id.
+    combo = widget["model_combo"]
+    combo.setCurrentIndex(combo.findData("OpenVINO/llm-two"))
+    _wait(qapp, 60)
+    assert window.settings.rows[0]["path"] == "OpenVINO/llm-two"
+    assert window.settings.rows[0]["alias"] == "llm_model"
+    assert edit.text() == "llm_model"
+    assert edit.placeholderText() == "Alias, auto: llm-two"
+    assert window.settings.row_alias("OpenVINO/llm-two") == "llm_model"
+
+    # A second row cannot reuse the same alias; clearing the first falls back to the auto id.
+    assert window.settings.add_row("OpenVINO/llm-one", "CPU") is True
+    page.refresh_local_models()
+    _wait(qapp, 80)
+    second = page.row_widgets[1]
+    second["alias_edit"].setText("llm_model")
+    second["alias_edit"].editingFinished.emit()
+    _wait(qapp, 60)
+    assert "alias" not in window.settings.rows[1]
+    assert second["alias_edit"].text() == ""
+    edit.setText("")
+    edit.editingFinished.emit()
+    _wait(qapp, 60)
+    assert "alias" not in window.settings.rows[0]
+    second["alias_edit"].setText("llm_model")
+    second["alias_edit"].editingFinished.emit()
+    _wait(qapp, 60)
+    assert window.settings.rows[1]["alias"] == "llm_model"
+
+
 def test_library_shows_capabilities_and_vram(window, qapp, isolated_env):
     import json
 

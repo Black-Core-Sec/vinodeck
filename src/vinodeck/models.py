@@ -163,20 +163,67 @@ def served_name_for(rel_path: str) -> str:
     return base or "model"
 
 
-def deployment_names(paths: list[str]) -> dict[str, str]:
-    """Unique API ids for all selected models, keeping the first one unchanged when possible."""
+def sanitize_alias(value) -> str:
+    """Normalize a user-provided API alias; returns '' when empty.
+
+    Model names are used in URL paths (/v1/models/<id>), so keep the same safe
+    character set as generated ids.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", text).strip("._-")[:64]
+
+
+def row_alias(row: dict) -> str:
+    """Explicit alias stored on a deployment row, if any."""
+    if not isinstance(row, dict):
+        return ""
+    return sanitize_alias(row.get("alias", ""))
+
+
+def deployment_names(paths: list[str], aliases: dict[str, str] | None = None) -> dict[str, str]:
+    """Unique API ids for all selected models, keeping the first one unchanged when possible.
+
+    aliases maps a model path to an explicit API id. Explicit aliases are assigned
+    first and win over folder-derived ids; duplicates still get a numeric suffix.
+    """
+    aliases = aliases or {}
+    paths = list(paths)
+    bases = {path: sanitize_alias(aliases.get(path, "")) or served_name_for(path) for path in paths}
+    reserved = set(bases.values())
     names: dict[str, str] = {}
-    reserved = {served_name_for(path) for path in paths}
     used: set[str] = set()
+    # Explicit aliases are reserved first so generated ids step aside for them.
     for path in paths:
-        base = served_name_for(path)
+        alias = sanitize_alias(aliases.get(path, ""))
+        if not alias:
+            continue
+        name, suffix = alias, 2
+        while name in used:
+            name = f"{alias}-{suffix}"
+            suffix += 1
+        names[path] = name
+        used.add(name)
+    for path in paths:
+        if path in names:
+            continue
+        base = bases[path]
         name, suffix = base, 2
         while name in used or (name != base and name in reserved):
             name = f"{base}-{suffix}"
             suffix += 1
         names[path] = name
         used.add(name)
-    return names
+    return {path: names[path] for path in paths}
+
+
+def deployment_names_for_rows(rows: list[dict]) -> dict[str, str]:
+    """API ids for Settings/deployment rows, honoring explicit per-row aliases."""
+    valid = [row for row in rows if isinstance(row, dict) and str(row.get("path", "")).strip()]
+    paths = [str(row.get("path", "")).strip("/") for row in valid]
+    aliases = {str(row.get("path", "")).strip("/"): row_alias(row) for row in valid}
+    return deployment_names(paths, aliases)
 
 
 def classify_graph(graph_text: str, repo_or_name: str = "") -> str:

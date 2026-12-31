@@ -145,22 +145,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.3.2 — `VinoDeck-1.3.2-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.4.0 — `VinoDeck-1.4.0-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.3.2-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.3.2-x86_64.AppImage
-./VinoDeck-1.3.2-x86_64.AppImage
+sha256sum -c VinoDeck-1.4.0-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.4.0-x86_64.AppImage
+./VinoDeck-1.4.0-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.3.2-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.4.0-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.2-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.4.0-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -172,7 +172,9 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.2-x86_64.AppImage
 2. Откройте **Каталог моделей**, выберите модель (например, `Qwen3-0.6B-int4-ov`) и нажмите **Скачать** — OVMS
    загрузит и сконвертирует её в `~/models`. Либо нажмите **Свой репозиторий** и укажите `author/repo`.
 3. Перейдите в **Сервер**: модель уже в списке развёртывания. Выберите ускоритель (если Intel GPU/NPU не найден —
-   останется CPU) и нажмите **Запустить сервер**.
+   останется CPU). При желании задайте в строке модели **алиас** (например, `llm_model`) — он станет её API ID и
+   сохранится при замене модели, так что настройки агента для кодинга менять не придётся. Нажмите
+   **Запустить сервер**.
 4. Когда статус станет «Работает», откройте **Песочницу** и напишите сообщение. Или нажмите **Проверить API** на
    странице сервера, чтобы увидеть готовые адреса и примеры для Open WebUI и `curl`.
 
@@ -180,7 +182,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.2-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.3.2-x86_64.AppImage --appimage-extract
+./VinoDeck-1.4.0-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -218,8 +220,10 @@ docker run --rm hello-world
 - **Развёртывание.** При старте сервера VinoDeck собирает `config.json` в
   `~/.local/share/vinodeck/deployment`: копирует графы моделей с подставленным устройством (`graph-N.pbtxt`),
   патчит `target_device` у IR-моделей или готовит symlink-представление и запускает `ovms --configure` для
-  чекпоинтов. В контейнер монтируются две папки: модели — в `/models`, развёртывание — в `/deployment` (оба
-  монтирования с суффиксом `:z` для SELinux-систем).
+  чекпоинтов. Имя модели в `config.json` (оно же API ID) берётся из имени папки; если в строке модели задан
+  алиас, используется он — например, `llm_model` остаётся неизменным при переключении с одной LLM на другую.
+  В контейнер монтируются две папки: модели — в `/models`, развёртывание — в `/deployment` (оба монтирования с
+  суффиксом `:z` для SELinux-систем).
 - **Контейнер.** Имя управляемого контейнера — `vinodeck-server`, метки `vinodeck.managed=true`,
   `vinodeck.role=server`. Наружу публикуется только REST-порт (по умолчанию `8000`); при включённом «Только
   localhost» он привязан к `127.0.0.1`. Загрузка моделей идёт одноразовыми контейнерами `vinodeck-pull-*`.
@@ -235,9 +239,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.3.2**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.4.0**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.3.2». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.4.0». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -248,7 +252,7 @@ docker run --rm hello-world
   git push --follow-tags origin main
   ```
 
-  Либо коротко: `make release VERSION=1.3.2 && git push --follow-tags origin main`.
+  Либо коротко: `make release VERSION=1.4.0 && git push --follow-tags origin main`.
 - **GitHub Actions:**
   - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
     (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
@@ -285,7 +289,9 @@ VinoDeck показывает готовые адреса в карточке **
 
 - **Адрес API:** `http://127.0.0.1:8000/v1` (порт и доступность извне — в настройках и на странице сервера).
 - **API-ключ:** любой непустой (например, `0` или `ovms`), OVMS его не проверяет.
-- **Имена моделей:** API ID из карточки Endpoint / списка моделей (например, `Qwen3-0.6B-int4`).
+- **Имена моделей:** API ID из карточки Endpoint / списка моделей (например, `Qwen3-0.6B-int4`). Если для
+  модели задан алиас (например, `llm_model`), используется он и остаётся тем же при смене модели в
+  развёртывании — клиентам достаточно указать `"model": "llm_model"`.
 
 Примеры `curl`:
 
@@ -372,7 +378,7 @@ PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, �
 python -m pytest tests
 ```
 
-Набор из 179 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор из 183 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки и поиск уже

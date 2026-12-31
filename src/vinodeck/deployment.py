@@ -11,8 +11,8 @@ from pathlib import Path
 
 from .i18n import tr
 from .model_options import (MTP_HEAD_FILE, compact_model_options, normalize_model_options, row_options)
-from .models import (CATEGORIES, classify_graph, deployment_names, detect_category, is_within, scan_models,
-                     task_for_category)
+from .models import (CATEGORIES, classify_graph, deployment_names_for_rows, detect_category, is_within, row_alias,
+                     scan_models, task_for_category)
 from .util import command_preview
 
 MODE_TO_DEVICE = {"CPU": "CPU", "GPU": "GPU", "NPU": "NPU", "MULTI": "MULTI:GPU,CPU"}
@@ -45,6 +45,7 @@ class DeploymentEntry:
     category: str
     source_kind: str  # graph | configured | ir
     options: dict = field(default_factory=dict)
+    alias: str = ""  # explicit API alias; empty means derived from the folder name
 
     @property
     def task(self) -> str | None:
@@ -431,7 +432,7 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
         options = row_options(row)
         validate_model_options(options, base, rel)
         valid_rows.append({"path": rel, "mode": mode, "options": options,
-                           "compact": compact_model_options(options)})
+                           "compact": compact_model_options(options), "alias": row_alias(row)})
     if not valid_rows:
         raise DeploymentError(tr("Select at least one model to serve."))
 
@@ -439,7 +440,7 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
         shutil.rmtree(target)
     target.mkdir(parents=True, exist_ok=True)
 
-    names = deployment_names([row["path"] for row in valid_rows])
+    names = deployment_names_for_rows(valid_rows)
     entries: list[DeploymentEntry] = []
     configs: list[dict] = []
     for index, row in enumerate(valid_rows):
@@ -545,7 +546,7 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
             raise DeploymentError(tr("{model} has no OVMS graph and no OpenVINO IR files (.xml/.bin).")
                                   .format(model=rel))
         entries.append(DeploymentEntry(path=rel, name=name, mode=mode, device=device, category=category,
-                                       source_kind=source_kind, options=row["compact"]))
+                                       source_kind=source_kind, options=row["compact"], alias=row["alias"]))
         configs.append({"config": cfg})
 
     (target / "config.json").write_text(json.dumps({"model_config_list": configs}, indent=2), encoding="utf-8")
@@ -557,7 +558,7 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
 
 def describe_rows(rows: list[dict], models_dir: str | os.PathLike) -> tuple[list[tuple[str, str]], int]:
     """Lightweight pre-flight used by the Server page: [(display path, API name)] and total size."""
-    names = deployment_names([row["path"] for row in rows])
+    names = deployment_names_for_rows(rows)
     by_path = {m.rel_path: m for m in scan_models(models_dir)}
     total = 0
     pairs: list[tuple[str, str]] = []

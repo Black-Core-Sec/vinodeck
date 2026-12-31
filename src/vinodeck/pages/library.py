@@ -387,7 +387,7 @@ class LibraryPage(BasePage):
         modified = relative_time(datetime.fromtimestamp(model.modified_ts).isoformat()) \
             if model.modified_ts else "—"
         stats = [
-            (tr("API id"), model.api_base_name),
+            (tr("API id"), self.settings.row_alias(model.rel_path) or model.api_base_name),
             (tr("OVMS task"), model.task or tr("not supported")),
             (tr("Files"), f"{model.file_count} · {model.xml_count} xml"),
             (tr("Modified"), modified),

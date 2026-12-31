@@ -1,5 +1,5 @@
 """VinoDeck — local AI, docked. Desktop cockpit for OpenVINO Model Server in Docker."""
 
-__version__ = "1.3.2"
+__version__ = "1.4.0"
 APP_NAME = "VinoDeck"
 APP_ID = "vinodeck"

@@ -5,17 +5,17 @@ import os
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget)
+                               QLineEdit, QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import config
 from ..api_client import chat_completion, probe_models, wait_for_ready
 from ..capabilities import capability_text
 from ..config import ACCELERATORS
-from ..deployment import DeploymentInfo, build_deployment, deployment_names, save_manifest
+from ..deployment import DeploymentInfo, build_deployment, save_manifest
 from ..hardware import device_groups_for, mode_choices
 from ..i18n import tr
 from ..model_options import normalize_model_options, options_summary, row_options
-from ..models import scan_models
+from ..models import deployment_names_for_rows, sanitize_alias, scan_models, served_name_for
 from ..runtime import friendly_docker_error
 from ..server_state import ServerStatus
 from ..tasks import Task, TaskCenter
@@ -130,7 +130,8 @@ class ServerPage(BasePage):
         # --- deployment card ------------------------------------------------
         self.models_card = Card(
             tr("Models in this deployment"),
-            tr("Pick a model and an accelerator for each row. API IDs are derived from folder names."),
+            tr("Pick a model and an accelerator for each row. Set a stable API alias to swap models "
+               "without updating your clients."),
         )
         self.dirty_badge = Badge(tr("Restart required"), "amber")
         self.dirty_badge.setToolTip(tr("The deployment changed after the server was started. Restart it to apply."))
@@ -341,7 +342,7 @@ class ServerPage(BasePage):
         self.no_rows_hint.setVisible(has_models and not self.settings.rows)
         self.add_row_widget.setVisible(has_models)
 
-        planned = deployment_names([row["path"] for row in self.settings.rows]) if self.settings.rows else {}
+        planned = deployment_names_for_rows(self.settings.rows) if self.settings.rows else {}
         for row in list(self.settings.rows):
             widget = self._build_row(row, planned, models_by_path)
             self.rows_host.addWidget(widget["frame"])
@@ -376,7 +377,20 @@ class ServerPage(BasePage):
         current_index = model_combo.findData(row["path"])
         if current_index >= 0:
             model_combo.setCurrentIndex(current_index)
-        left.addWidget(model_combo)
+        model_row = QHBoxLayout()
+        model_row.setSpacing(8)
+        model_row.addWidget(model_combo, 1)
+
+        alias_edit = QLineEdit()
+        alias_edit.setObjectName("aliasInput")
+        alias_edit.setMaxLength(64)
+        alias_edit.setFixedWidth(168)
+        alias_edit.setText(row.get("alias", ""))
+        alias_edit.setPlaceholderText(tr("Alias, auto: {name}").format(name=served_name_for(row["path"])))
+        alias_edit.setToolTip(tr("Stable API alias for this model. Leave empty to derive the API id from the folder "
+                                 "name. The alias is kept when you swap the model."))
+        model_row.addWidget(alias_edit)
+        left.addLayout(model_row)
         sublabel = QLabel("")
         sublabel.setObjectName("faint")
         sublabel.setStyleSheet("font-size: 11px;")
@@ -406,9 +420,11 @@ class ServerPage(BasePage):
         widget = {
             "frame": frame, "row": row, "model_combo": model_combo, "accel_combo": accel_combo,
             "sublabel": sublabel, "planned": planned_names, "options_btn": btn_options,
+            "alias_edit": alias_edit,
         }
         model_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_model_changed(w))
         accel_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_mode_changed(w))
+        alias_edit.editingFinished.connect(lambda w=widget: self._on_alias_edited(w))
         self._update_row_sublabel(widget)
         return widget
 
@@ -458,6 +474,9 @@ class ServerPage(BasePage):
             widget["options_btn"].setToolTip(
                 tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
                 else tr("Generation options are available for LLM and VLM models."))
+        if "alias_edit" in widget:
+            widget["alias_edit"].setPlaceholderText(
+                tr("Alias, auto: {name}").format(name=served_name_for(new_path)))
         self._refresh_plan_names()
         self._update_summary()
         self._update_endpoint_card()
@@ -471,8 +490,38 @@ class ServerPage(BasePage):
             self._update_summary()
             self._update_dirty_badge()
 
+    def _on_alias_edited(self, widget: dict) -> None:
+        row = widget["row"]
+        if not any(r is row for r in self.settings.rows):
+            return
+        edit: QLineEdit = widget["alias_edit"]
+        raw = edit.text()
+        alias = sanitize_alias(raw)
+        if alias != raw:
+            edit.blockSignals(True)
+            edit.setText(alias)
+            edit.blockSignals(False)
+        current = sanitize_alias(row.get("alias", ""))
+        if alias == current:
+            return
+        if alias and any(r is not row and sanitize_alias(r.get("alias", "")) == alias
+                         for r in self.settings.rows):
+            edit.blockSignals(True)
+            edit.setText(current)
+            edit.blockSignals(False)
+            self.window.toast(tr("This alias is already used in the deployment"))
+            return
+        if alias:
+            row["alias"] = alias
+        else:
+            row.pop("alias", None)
+        self.settings.save()
+        self._refresh_plan_names()
+        self._update_endpoint_card()
+        self._update_dirty_badge()
+
     def _refresh_plan_names(self) -> None:
-        planned = deployment_names([r["path"] for r in self.settings.rows])
+        planned = deployment_names_for_rows(self.settings.rows)
         for widget in self.row_widgets:
             widget["planned"] = planned
             self._update_row_sublabel(widget)
@@ -582,9 +631,10 @@ class ServerPage(BasePage):
         deployment = self.status.deployment if self.status else None
         dirty = False
         if deployment and self.status.state in ("running", "starting"):
-            current = [(r["path"], r["mode"], tuple(sorted(row_options(r).items())))
+            current = [(r["path"], r["mode"], sanitize_alias(r.get("alias", "")),
+                        tuple(sorted(row_options(r).items())))
                        for r in self.settings.rows]
-            deployed = [(e.path, e.mode, tuple(sorted(normalize_model_options(e.options).items())))
+            deployed = [(e.path, e.mode, e.alias, tuple(sorted(normalize_model_options(e.options).items())))
                         for e in deployment.entries]
             dirty = current != deployed
         self.dirty_badge.setVisible(dirty)
@@ -620,7 +670,7 @@ class ServerPage(BasePage):
             if status.state == "external" and status.served_models:
                 names = [(name, "blue", tr("Served by an external OVMS instance")) for name in status.served_models]
             else:
-                planned = deployment_names([r["path"] for r in self.settings.rows])
+                planned = deployment_names_for_rows(self.settings.rows)
                 names = [(planned[r["path"]], "teal", r["path"]) for r in self.settings.rows]
         if not names:
             self.chips_layout.addWidget(make_label(tr("No models selected"), "faint"))

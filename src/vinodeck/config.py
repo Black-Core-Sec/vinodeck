@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import APP_ID
 from .model_options import compact_model_options, normalize_model_options
+from .models import sanitize_alias
 
 DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
 DEFAULT_PORT = 8000
@@ -115,6 +116,9 @@ class Settings:
             if mode not in ACCELERATORS:
                 mode = DEFAULT_ROW_MODE
             row: dict = {"path": path, "mode": mode}
+            alias = sanitize_alias(item.get("alias", ""))
+            if alias:
+                row["alias"] = alias
             options = compact_model_options(item.get("options"))
             if options:
                 row["options"] = options
@@ -155,16 +159,34 @@ class Settings:
         os.replace(tmp_path, target)
 
     # --- convenience helpers -------------------------------------------------
-    def add_row(self, path: str, mode: str = DEFAULT_ROW_MODE, options: dict | None = None) -> bool:
+    def add_row(self, path: str, mode: str = DEFAULT_ROW_MODE, options: dict | None = None,
+                alias: str = "") -> bool:
         path = path.strip("/")
         if not path or any(row["path"] == path for row in self.rows):
             return False
         row = {"path": path, "mode": mode if mode in ACCELERATORS else DEFAULT_ROW_MODE}
+        alias = sanitize_alias(alias)
+        if alias:
+            row["alias"] = alias
         compact = compact_model_options(options)
         if compact:
             row["options"] = compact
         self.rows.append(row)
         return True
+
+    def set_row_alias(self, path: str, alias: str) -> None:
+        alias = sanitize_alias(alias)
+        for row in self.rows:
+            if row["path"] == path:
+                if alias:
+                    row["alias"] = alias
+                else:
+                    row.pop("alias", None)
+                return
+
+    def row_alias(self, path: str) -> str:
+        row = next((r for r in self.rows if r["path"] == path), None)
+        return sanitize_alias(row.get("alias", "")) if row else ""
 
     def set_row_options(self, path: str, options: dict) -> None:
         for row in self.rows:

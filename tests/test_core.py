@@ -20,8 +20,9 @@ from vinodeck.hardware import (HardwareInfo, AcceleratorStatus, VramInfo, device
                                 mode_choices, read_gpu_memory, read_pci_devices)
 from vinodeck.model_options import (DEFAULT_MODEL_OPTIONS, compact_model_options, normalize_model_options,
                                      options_summary, row_options)
-from vinodeck.models import (classify_graph, deployment_names, detect_category, detect_quant, is_within,
-                              quant_title, remove_model_dir, scan_models, served_name_for)
+from vinodeck.models import (classify_graph, deployment_names, deployment_names_for_rows, detect_category,
+                              detect_quant, is_within, quant_title, remove_model_dir, sanitize_alias, scan_models,
+                              served_name_for)
 from vinodeck.runtime import (ContainerRuntime, RuntimeStatus, friendly_docker_error, is_noise_line,
                                pull_progress_from_line)
 from vinodeck.util import human_count, human_size, shorten
@@ -68,6 +69,19 @@ class TestSettings:
         assert s.rows[0]["mode"] == "NPU"
         s.remove_row("a/one")
         assert [r["path"] for r in s.rows] == ["a/two"]
+
+    def test_row_aliases_are_normalized_and_editable(self):
+        s = Settings(rows=[{"path": "a/b", "mode": "CPU", "alias": " llm model "},
+                           {"path": "a/c", "mode": "CPU", "alias": "!!!"}])
+        assert s.rows[0]["alias"] == "llm_model"
+        assert "alias" not in s.rows[1]
+        assert s.row_alias("a/b") == "llm_model" and s.row_alias("a/c") == ""
+        s.set_row_alias("a/b", "coder.llm")
+        assert s.row_alias("a/b") == "coder.llm"
+        s.set_row_alias("a/b", "")
+        assert "alias" not in s.rows[0]
+        assert s.add_row("x/y", "CPU", alias="embed_model") is True
+        assert s.rows[-1]["alias"] == "embed_model"
 
     def test_prune_missing(self, tmp_path):
         (tmp_path / "keep" / "m").mkdir(parents=True)
@@ -182,6 +196,23 @@ class TestModels:
         assert len(set(names.values())) == 2
         assert names["a/Model-int4-ov"] == "Model-int4"
         assert names["b/Model-int8-ov"] == "Model-int8"
+
+    def test_explicit_aliases_override_derived_names(self):
+        assert sanitize_alias("  my model! ") == "my_model"
+        assert sanitize_alias("...") == ""
+        names = deployment_names(["a/Model-int4-ov", "b/Model-int8-ov"], {"a/Model-int4-ov": "llm_model"})
+        assert names == {"a/Model-int4-ov": "llm_model", "b/Model-int8-ov": "Model-int8"}
+        # An explicit alias wins over another row's folder-derived id.
+        names = deployment_names(["a/Model-int4-ov", "b/Model-int8-ov"],
+                                 {"a/Model-int4-ov": "Model-int8", "b/Model-int8-ov": ""})
+        assert names["a/Model-int4-ov"] == "Model-int8"
+        assert names["b/Model-int8-ov"] != "Model-int8"
+        assert len(set(names.values())) == 2
+        rows = [{"path": "a/llm-one", "mode": "CPU", "alias": "llm_model"},
+                {"path": "b/llm-two", "mode": "CPU", "alias": "llm_model"}]
+        duplicate = deployment_names_for_rows(rows)
+        assert duplicate["a/llm-one"] == "llm_model"
+        assert duplicate["b/llm-two"] == "llm_model-2"
 
     def test_classify_graph(self):
         assert classify_graph('input_stream: "HTTP"', "Qwen3") == "llm"
@@ -888,6 +919,23 @@ class TestBuildDeployment:
                                  {"path": "b/Model-int8-ov", "mode": "CPU"}], models, deploy, FakeRuntime(), "img")
         assert len({e.name for e in info.entries}) == 2
         assert {e.name for e in info.entries} == {"Model-int4", "Model-int8"}
+
+    def test_model_alias_is_written_to_deployment(self, tmp_path):
+        models = tmp_path / "models"
+        for rel in ("a/llm-one", "b/llm-two"):
+            folder = models / rel
+            folder.mkdir(parents=True)
+            (folder / "graph.pbtxt").write_text(GRAPH_NO_DEVICE)
+        deploy = tmp_path / "deploy"
+        info = build_deployment([{"path": "a/llm-one", "mode": "CPU", "alias": "llm_model"},
+                                 {"path": "b/llm-two", "mode": "CPU"}], models, deploy, FakeRuntime(), "img")
+        assert info.entries[0].name == "llm_model" and info.entries[0].alias == "llm_model"
+        assert info.entries[1].name == "llm-two" and info.entries[1].alias == ""
+        cfg = json.loads((deploy / "config.json").read_text())
+        names = [item["config"]["name"] for item in cfg["model_config_list"]]
+        assert names == ["llm_model", "llm-two"]
+        manifest = load_manifest(deploy)
+        assert manifest is not None and manifest.entries[0].alias == "llm_model"
 
     def test_graph_model_with_mtp_and_openvino_options(self, tmp_path):
         models = tmp_path / "models"
