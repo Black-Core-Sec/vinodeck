@@ -1,0 +1,13 @@
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.svg text
+*.ttf binary
+*.AppImage binary
+
+# Shell scripts must keep LF even on Windows checkouts
+*.sh text eol=lf
+run.sh text eol=lf
+packaging/AppRun text eol=lf

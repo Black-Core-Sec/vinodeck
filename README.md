@@ -1,0 +1,420 @@
+# VinoDeck
+
+[![CI](https://github.com/Black-Core-Sec/vinodeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Black-Core-Sec/vinodeck/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Black-Core-Sec/vinodeck?display_name=tag)](https://github.com/Black-Core-Sec/vinodeck/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-informational)](https://github.com/Black-Core-Sec/vinodeck/releases/latest)
+
+### Local AI, docked. · Локальный ИИ — у вас на палубе.
+
+**VinoDeck** — настольный пункт управления [OpenVINO Model Server](https://github.com/openvinotoolkit/model_server)
+в Docker: каталог готовых моделей с Hugging Face, локальная библиотека, запуск инференса на CPU / Intel GPU / NPU
+в один клик и встроенная песочница для чата и эмбеддингов через локальный OpenAI-совместимый API
+(`http://127.0.0.1:8000/v3`).
+
+Приложение для Linux (Manjaro / Arch, x86_64), написано с нуля на Python + PySide6 и поставляется одним файлом
+**AppImage**: внутри уже есть Python, Qt и шрифты, из зависимостей нужен только Docker. Интерфейс на русском и
+английском языках, тёмная и светлая темы. Готовый сервер подключается к Open WebUI, Continue, Cline и любому
+другому OpenAI-совместимому клиенту.
+
+> Идейный ориентир — [VarCode-ai/ovms-manager](https://github.com/VarCode-ai/ovms-manager); исходный код и интерфейс
+> VinoDeck оригинальные. Проект независимый и не связан с Intel или проектом OVMS.
+
+![Сервер](screenshots/01-server.png)
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Быстрый старт](#быстрый-старт)
+- [Релизы и версионирование](#релизы-и-версионирование)
+- [Подготовка Docker в Manjaro](#подготовка-docker-в-manjaro)
+- [Как это работает](#как-это-работает)
+- [Скриншоты](#скриншоты)
+- [Подключение Open WebUI и других клиентов](#подключение-open-webui-и-других-клиентов)
+- [Сборка из исходников](#сборка-из-исходников)
+- [Тесты](#тесты)
+- [Переменные окружения и параметры запуска](#переменные-окружения-и-параметры-запуска)
+- [Структура проекта](#структура-проекта)
+- [Решение проблем](#решение-проблем)
+- [Лицензии](#лицензии)
+
+## Возможности
+
+### Сервер
+
+- Развёртывание из нескольких локальных моделей одновременно: для каждой строки выбираются модель, ускоритель
+  (`CPU`, `GPU`, `NPU`, `MULTI`) и API ID.
+- Кнопки **Запустить сервер / Остановить / Перезапустить**, переключатели «Только localhost» и «Подробный журнал»,
+  проверка API и просмотр журнала контейнера.
+- Карточка **Ресурсы и ускорители**: оперативная память, суммарный вес выбранных моделей, оценка поместится ли они в
+  RAM, обнаруженные Intel GPU / NPU и рекомендация режима.
+- Определение ОС и ускорителей: приложение само находит `/dev/dri` и `/dev/accel`, добавляет устройства в контейнер
+  и нужные группы доступа.
+- Панель **Консоль** внизу окна показывает выполняемые команды Docker и ход загрузки моделей, её можно свернуть.
+
+### Каталог моделей
+
+- Каталог готовых OpenVINO-моделей с Hugging Face: вкладки **Официальные OpenVINO** и **Сообщество**, поиск,
+  фильтры по категориям (LLM / Чат, Эмбеддинги, Реранжирование, Речь в текст, Текст в речь, Компьютерное зрение и
+  др.), точности (INT4, INT8, FP16…) и сортировка.
+- Карточка модели: размер загрузки, оценка потребления RAM и вердикт «помещается в RAM», задача OVMS, число
+  скачиваний и дата обновления.
+- Загрузка выполняется официальным образом OVMS (`--pull`), поэтому файлы сразу конвертируются в OpenVINO IR и
+  оптимизируются; прогресс виден в таблице и в консоли.
+- Кнопка **Свой репозиторий**: можно скачать произвольную модель с Hugging Face по `author/name` или ссылке.
+- Каталог кэшируется на 6 часов; при лимитах Hugging Face используется сохранённый кэш. Для приватных/закрытых
+  моделей достаточно задать `HF_TOKEN` в окружении перед запуском приложения.
+
+### Локальная библиотека
+
+- Все модели в папке моделей (`~/models` по умолчанию): размеры, категория, точность, API ID, файлы, дата изменения.
+- Сводка: количество моделей, занятое место, свободное место на диске.
+- Действия: **Использовать в сервере** (добавить в развёртывание), открыть папку, удалить модель (с подтверждением и
+  защитой от удаления вне библиотеки).
+
+### Песочница
+
+- **Чат** с потоковым выводом токенов, сворачиваемыми «Рассуждениями» (для reasoning-моделей), настройкой
+  температуры и максимального числа токенов, остановкой генерации, копированием ответов и историей диалога.
+- **Эмбеддинги**: ввод двух текстов, косинусное сходство, словесная оценка («Очень близкий смысл» и т. п.) и
+  превью векторов.
+
+### Настройки
+
+- Тема оформления: **Тёмная** (по умолчанию), **Светлая**, **Системная**; язык: **Системный**, **English**,
+  **Русский** — применяются сразу.
+- Проверка среды выполнения (Docker, с запасным вариантом Podman), подсказки по установке.
+- Образ OVMS: выбор из списка или свой (`openvino/model_server:latest-gpu`, `:latest`, конкретная версия), проверка
+  наличия локально и загрузка.
+- Порт по умолчанию, публикация только на `127.0.0.1`, папка моделей, расположение данных и очистка кэша.
+
+## Быстрый старт
+
+Готовый AppImage приложен к релизу: **[Releases → VinoDeck 1.0.0](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
+(`VinoDeck-1.0.0-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом). Скачайте его или возьмите локальную сборку
+из `dist/`:
+
+```bash
+sha256sum -c VinoDeck-1.0.0-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.0.0-x86_64.AppImage
+./VinoDeck-1.0.0-x86_64.AppImage
+```
+
+Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
+AppImage в режиме распаковки — приложению это не мешает:
+
+```bash
+./VinoDeck-1.0.0-x86_64.AppImage --appimage-extract-and-run
+# или
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.0-x86_64.AppImage
+```
+
+Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
+раздел при старте), `--debug` (дублировать консоль приложения в stderr).
+
+Первый сценарий работы:
+
+1. Убедитесь, что Docker запущен (см. следующий раздел).
+2. Откройте **Каталог моделей**, выберите модель (например, `Qwen3-0.6B-int4-ov`) и нажмите **Скачать** — OVMS
+   загрузит и сконвертирует её в `~/models`. Либо нажмите **Свой репозиторий** и укажите `author/repo`.
+3. Перейдите в **Сервер**: модель уже в списке развёртывания. Выберите ускоритель (если Intel GPU/NPU не найден —
+   останется CPU) и нажмите **Запустить сервер**.
+4. Когда статус станет «Работает», откройте **Песочницу** и напишите сообщение. Или нажмите **Проверить API** на
+   странице сервера, чтобы увидеть готовые адреса и примеры для Open WebUI и `curl`.
+
+Чтобы закрепить приложение в меню рабочего стола, можно распаковать AppImage и поставить ярлык:
+
+```bash
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
+./VinoDeck-1.0.0-x86_64.AppImage --appimage-extract
+install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
+cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
+cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
+# при необходимости поправьте Exec= в .desktop на полный путь к ~/.local/bin/vinodeck
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+```
+
+(Либо просто установите [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher), если он у вас есть.)
+
+## Подготовка Docker в Manjaro
+
+```bash
+sudo pacman -S --needed docker
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+# перезайдите в сеанс (или выполните newgrp docker), затем проверьте:
+docker run --rm hello-world
+```
+
+Приложение работает с Docker из-под вашего пользователя (контейнеры запускаются с вашими UID/GID, чтобы файлы в
+`~/models` оставались вашими). Если Docker не установлен, но есть Podman (`sudo pacman -S podman`), VinoDeck
+автоматически использует его как запасной вариант; для Podman контейнеры запускаются от root внутри контейнера.
+
+**Ускорители Intel.** Для GPU и NPU нужны ядро с драйверами i915/xe и устройство `/dev/dri` (GPU) или `/dev/accel`
+(NPU), а также пакеты `intel-compute-runtime` / `intel-level-zero` из репозиториев Manjaro. Приложение само
+обнаружит устройства и передаст их в контейнер; если ускоритель недоступен, в списке останется «Только CPU».
+Образ по умолчанию `openvino/model_server:latest-gpu` включает поддержку CPU, Intel GPU и NPU.
+
+## Как это работает
+
+- **Модели.** Папка моделей по умолчанию — `~/models` (меняется в настройках). Внутри — структура
+  `author/model-name`, как её создаёт OVMS `--pull`/`--configure`. В библиотеке распознаются модели с `graph.pbtxt`
+  (MediaPipe-графы: LLM, эмбеддинги, ASR и др.), OpenVINO IR (`*.xml` + `*.bin`) и чекпоинты, для которых OVMS умеет
+  сгенерировать граф через `--configure`.
+- **Развёртывание.** При старте сервера VinoDeck собирает `config.json` в
+  `~/.local/share/vinodeck/deployment`: копирует графы моделей с подставленным устройством (`graph-N.pbtxt`),
+  патчит `target_device` у IR-моделей или готовит symlink-представление и запускает `ovms --configure` для
+  чекпоинтов. В контейнер монтируются две папки: модели — в `/models`, развёртывание — в `/deployment` (оба
+  монтирования с суффиксом `:z` для SELinux-систем).
+- **Контейнер.** Имя управляемого контейнера — `vinodeck-server`, метки `vinodeck.managed=true`,
+  `vinodeck.role=server`. Наружу публикуется только REST-порт (по умолчанию `8000`); при включённом «Только
+  localhost» он привязан к `127.0.0.1`. Загрузка моделей идёт одноразовыми контейнерами `vinodeck-pull-*`.
+- **API.** Используется OpenAI-совместимый интерфейс OVMS: `GET /v3/models`, `POST /v3/chat/completions`
+  (SSE-поток), `POST /v3/embeddings`, а также `GET /v2/models/<name>/ready` для проверки готовности. Ключ API не
+  требуется.
+- **Данные.** Настройки — `~/.config/vinodeck/state.json`, кэш каталога и размеров — `~/.cache/vinodeck/`,
+  развёртывание — `~/.local/share/vinodeck/deployment/`. Все пути учитывают `XDG_*` и могут быть переопределены
+  переменными окружения (см. ниже).
+
+## Релизы и версионирование
+
+- **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.0.0**.
+- **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
+  динамически, `vinodeck --version` печатает «VinoDeck 1.0.0». Тест `tests/test_versioning.py` проверяет, что это
+  корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
+- **Выпуск новой версии:**
+
+  ```bash
+  # 1. опишите изменения в разделе [Unreleased] файла CHANGELOG.md
+  # 2. поднимите версию — скрипт обновит __init__.py и CHANGELOG, сделает коммит и тег vX.Y.Z
+  python tools/bump_version.py minor        # или patch / major / 1.2.0; есть --dry-run, --no-git, --push
+  git push --follow-tags origin main
+  ```
+
+  Либо коротко: `make release VERSION=1.1.0 && git push --follow-tags origin main`.
+- **GitHub Actions:**
+  - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
+    (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
+  - [`release.yml`](.github/workflows/release.yml) — по тегу `v*`: сверяет тег с версией пакета, прогоняет тесты,
+    собирает AppImage и публикует GitHub Release с вложенными `VinoDeck-<версия>-x86_64.AppImage` и `.sha256`.
+- **Git-теги:** аннотированные, вида `v1.0.0`.
+- **Участие в разработке:** см. [CONTRIBUTING.md](CONTRIBUTING.md); шаблоны issue и pull request лежат в
+  `.github/`.
+
+## Скриншоты
+
+Все скриншоты сделаны в работающем приложении с настоящим Docker, OVMS и тремя реальными моделями
+(`Qwen3-0.6B-int4-ov`, `Qwen3-Embedding-0.6B-int8-ov`, `whisper-tiny-int8-ov`) на CPU.
+
+| Сервер | Каталог моделей |
+| --- | --- |
+| ![Сервер](screenshots/01-server.png) | ![Каталог](screenshots/02-catalog.png) |
+
+| Локальная библиотека | Песочница: чат |
+| --- | --- |
+| ![Библиотека](screenshots/03-library.png) | ![Чат](screenshots/04-playground-chat.png) |
+
+| Песочница: эмбеддинги | Настройки |
+| --- | --- |
+| ![Эмбеддинги](screenshots/05-playground-embeddings.png) | ![Настройки](screenshots/06-settings.png) |
+
+Светлая тема:
+
+![Светлая тема](screenshots/07-server-light.png)
+
+## Подключение Open WebUI и других клиентов
+
+VinoDeck показывает готовые адреса в карточке **Endpoint** и после нажатия **Проверить API**.
+
+- **Адрес API:** `http://127.0.0.1:8000/v3` (порт и доступность извне — в настройках и на странице сервера).
+- **API-ключ:** любой непустой (например, `0` или `ovms`), OVMS его не проверяет.
+- **Имена моделей:** API ID из карточки Endpoint / списка моделей (например, `Qwen3-0.6B-int4`).
+
+Примеры `curl`:
+
+```bash
+curl http://127.0.0.1:8000/v3/models
+
+curl http://127.0.0.1:8000/v3/chat/completions \
+  -H "Content-Type: application/json" -d '{
+    "model": "Qwen3-0.6B-int4",
+    "messages": [{"role": "user", "content": "Привет! Кто ты?"}],
+    "max_tokens": 128
+  }'
+
+curl http://127.0.0.1:8000/v3/embeddings \
+  -H "Content-Type: application/json" -d '{
+    "model": "Qwen3-Embedding-0.6B-int8",
+    "input": ["кошка спит", "кот дремлет"]
+  }'
+```
+
+**Open WebUI в Docker.** Возможны два варианта:
+
+1. *Быстрый (локальный)* — запустить Open WebUI в сети хоста, тогда ему доступен `127.0.0.1:8000` при включённом
+   «Только localhost»:
+
+   ```bash
+   docker run -d --name open-webui --network=host \
+     -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/v3 \
+     -e OPENAI_API_KEY=0 \
+     -v open-webui:/app/backend/data \
+     ghcr.io/open-webui/open-webui:main
+   ```
+
+2. *Через bridge-сеть* — отключите переключатель **Только localhost** на странице «Сервер» и запустите Open WebUI
+   с доступом к хосту:
+
+   ```bash
+   docker run -d --name open-webui -p 3000:8080 \
+     --add-host=host.docker.internal:host-gateway \
+     -e OPENAI_API_BASE_URL=http://host.docker.internal:8000/v3 \
+     -e OPENAI_API_KEY=0 \
+     -v open-webui:/app/backend/data \
+     ghcr.io/open-webui/open-webui:main
+   ```
+
+В самом Open WebUI: **Admin Settings → Connections → OpenAI API** — адрес и ключ уже будут подставлены из
+переменных окружения. Для других клиентов (Continue, Cline, Open WebUI в Flatpak и т. д.) укажите тот же базовый
+URL `.../v3` и любое имя модели из списка.
+
+> Отключая «Только localhost», вы публикуете API на всех сетевых интерфейсах машины (порт будет доступен из
+> локальной сети). Включайте это осознанно.
+
+## Сборка из исходников
+
+Для запуска из репозитория достаточно Python 3.10+ (проверено на 3.14), PySide6-Essentials и requests:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+./run.sh                       # или: PYTHONPATH=src python -m vinodeck
+```
+
+Сборка AppImage (Linux x86_64):
+
+```bash
+python -m venv /tmp/vinodeck-build-venv
+/tmp/vinodeck-build-venv/bin/pip install -r requirements-dev.txt
+PATH="/tmp/vinodeck-build-venv/bin:$PATH" \
+PYINSTALLER=/tmp/vinodeck-build-venv/bin/pyinstaller \
+  bash packaging/build-appimage.sh
+```
+
+Или просто `make appimage` в активированном окружении с `requirements-dev.txt`.
+
+Скрипт собирает `dist/VinoDeck-<версия>-x86_64.AppImage` и файл `.sha256`. При первом запуске он скачивает
+`appimagetool` (нужны `curl`, `mksquashfs` из `squashfs-tools` и сеть); сам `appimagetool` запускается с
+`APPIMAGE_EXTRACT_AND_RUN=1`, поэтому FUSE на машине сборки не требуется. Внутрь AppImage попадают Python,
+PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, шрифты Inter и JetBrains Mono, иконки.
+
+## Тесты
+
+```bash
+python -m pytest tests
+```
+
+Набор из 133 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+временные каталоги настроек/кэша/данных):
+
+- `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки, оценка
+  аппаратных ускорителей, команды Docker/Podman, разбор прогресса загрузки, генерация развёртывания (графы,
+  IR, `--configure`), манифест, согласованность имени и упаковки (VinoDeck / `vinodeck`);
+- `tests/test_hf_catalog.py` — нормализация каталога Hugging Face, кэширование, устаревший кэш при лимитах,
+  размеры моделей (сеть замокана);
+- `tests/test_api_client.py` — клиент OVMS против локального тестового HTTP-сервера: SSE-поток, `reasoning_content`,
+  UTF-8 без charset, отмена, эмбеддинги, ошибки, ожидание готовности;
+- `tests/test_i18n.py` — полнота русского каталога (каждая строка `tr(...)` переведена, плейсхолдеры совпадают),
+  переключение языка;
+- `tests/test_gui.py` — дымовые тесты интерфейса: все пять страниц, темы, русский язык, выбор модели в каталоге,
+  офлайн-песочница, настройки, снимок окна;
+- `tests/test_versioning.py` — SemVer-версия как единственный источник, динамическая версия в `pyproject.toml`,
+  синхронность `CHANGELOG.md`, `tools/bump_version.py` (patch/minor/major, dry-run, коммит и тег, ошибки ввода),
+  наличие CI/release-workflow.
+
+Дополнительно при разработке выполнялись живые прогоны с настоящим Docker и OVMS (запуск сервера с тремя
+моделями, чат, эмбеддинги, остановка) — именно они дали скриншоты выше.
+
+## Переменные окружения и параметры запуска
+
+| Переменная | Назначение | По умолчанию |
+| --- | --- | --- |
+| `VINODECK_CONFIG_DIR` | Каталог настроек (`state.json`) | `~/.config/vinodeck` (с учётом `XDG_CONFIG_HOME`) |
+| `VINODECK_CACHE_DIR` | Кэш каталога HF, размеров, QSS-стрелок | `~/.cache/vinodeck` (с учётом `XDG_CACHE_HOME`) |
+| `VINODECK_DATA_DIR` | Каталог данных; развёртывание в `deployment/` | `~/.local/share/vinodeck` (с учётом `XDG_DATA_HOME`) |
+| `VINODECK_MODELS_DIR` | Папка моделей при первом запуске (или `OPENVINO_MODELS_DIR`) | `~/models` |
+| `VINODECK_START_TIMEOUT` | Сколько секунд ждать загрузки моделей при старте сервера | `600` |
+| `HF_TOKEN` | Токен Hugging Face для приватных/лимитируемых моделей (передаётся в контейнер загрузки) | — |
+| `VINODECK_RUNTIME` | Принудительно указать бинарник Docker/Podman (например, `podman`) | автоопределение |
+| `VINODECK_BUILD_DIR` | Каталог сборки AppImage (для `packaging/build-appimage.sh`) | `${TMPDIR:-/tmp}/vinodeck-build` |
+| `APPIMAGETOOL` | Путь к `appimagetool` (скачивается автоматически при отсутствии) | `${TMPDIR:-/tmp}/appimagetool-x86_64.AppImage` |
+
+Параметры командной строки: `--version`, `--page <раздел>`, `--debug`.
+
+## Структура проекта
+
+```text
+src/vinodeck/
+  __init__.py       имя приложения, APP_ID и единственный источник версии __version__
+  app.py            точка входа, CLI, загрузка шрифтов и иконки
+  main_window.py    окно, боковая панель, опрос статуса, центр задач, консоль, тосты
+  pages/            server.py, catalog.py, library.py, playground.py, settings.py, base.py
+  runtime.py        Docker/Podman: команды pull/server, разбор ошибок и прогресса
+  deployment.py     генерация config.json и патчинг графов/IR
+  hf_catalog.py     клиент Hugging Face, кэш каталога и размеров
+  api_client.py     OpenAI-совместимый клиент OVMS (SSE-чат, эмбеддинги, готовность)
+  models.py         сканирование и классификация локальных моделей
+  hardware.py       CPU/RAM, Intel GPU/NPU, оценка размещения моделей
+  server_state.py   снимок состояния сервера и развёртывания
+  config.py         настройки и XDG-пути
+  i18n.py + locale/ru.json   локализация (475+ строк)
+  theme.py, widgets.py, icons.py, resources.py, tasks.py, util.py
+assets/             иконка, шрифты Inter и JetBrains Mono (OFL)
+packaging/          spec PyInstaller, AppRun, .desktop, build-appimage.sh
+tools/              bump_version.py — подъём версии, CHANGELOG, коммит и тег
+tests/              pytest-набор (backend, каталог, API, локализация, GUI, версионирование)
+.github/            workflows ci.yml и release.yml, шаблоны issue и pull request
+screenshots/        скриншоты для документации
+CHANGELOG.md        история изменений (Keep a Changelog)
+CONTRIBUTING.md     как участвовать в разработке и выпускать релизы
+Makefile            make run / test / compile / appimage / release / clean
+pyproject.toml      метаданные пакета: динамическая версия, ссылки, extras dev
+requirements.txt    runtime-зависимости; requirements-dev.txt — + pytest и pyinstaller
+run.sh              запуск из исходников
+dist/               локальная сборка AppImage (в git не входит; бинарники — в GitHub Releases)
+```
+
+## Решение проблем
+
+- **«Docker недоступен» / permission denied на `/var/run/docker.sock`.** Демон не запущен или пользователь не в
+  группе `docker`: `sudo systemctl enable --now docker && sudo usermod -aG docker "$USER"`, затем перезайдите в
+  сеанс.
+- **Порт занят.** Укажите другой порт в настройках (1024–65535) или остановите другой OVMS. Если на порту отвечает
+  чужой OVMS, приложение сообщит об этом и не тронет чужой контейнер: управляется только контейнер с меткой
+  `vinodeck.managed=true`.
+- **Модель долго грузится при первом старте.** Первый запуск модели может занимать минуты (чтение весов, компиляция
+  для GPU/NPU). Прогресс виден в консоли, время ожидания задаётся `VINODECK_START_TIMEOUT`.
+- **Модель не запускается на GPU/NPU.** Проверьте наличие `/dev/dri` или `/dev/accel` и драйверов Intel; выберите
+  «Только CPU» в строке модели — CPU-режим работает на образе `latest-gpu` без дополнительных устройств.
+- **Каталог не загружается.** Hugging Face ограничивает частоту запросов с одного IP; приложение покажет
+  предупреждение и использует кэш (если он есть). Кнопка «Обновить» повторит запрос позже.
+- **AppImage не стартует: `dlopen(): error loading libfuse.so.2`.** Установите `fuse2` или запустите с
+  `--appimage-extract-and-run`.
+- **Нет русского языка в интерфейсе.** Настройки → Язык → «Русский» (или «Системный» при русской локали).
+  «Системный» использует русский, если локаль начинается с `ru`, и английский во всех остальных случаях.
+- **Сброс настроек.** Закройте приложение и удалите `~/.config/vinodeck/state.json` (модели и Docker-образы не
+  затрагиваются).
+
+## Лицензии
+
+- Код VinoDeck распространяется по лицензии **MIT** (см. `LICENSE`).
+- Шрифты **Inter** и **JetBrains Mono** включены на условиях **SIL Open Font License 1.1**
+  (`assets/fonts/OFL-Inter.txt`, `assets/fonts/OFL-JetBrainsMono.txt`).
+- **PySide6 / Qt** — LGPLv3; **requests** — Apache 2.0; **Python** — PSF License.
+- OpenVINO, OpenVINO Model Server и Docker — товарные знаки и проекты их соответствующих владельцев.
+
+---
+
+Репозиторий: <https://github.com/Black-Core-Sec/vinodeck> · Релизы: <https://github.com/Black-Core-Sec/vinodeck/releases>

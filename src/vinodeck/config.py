@@ -1,0 +1,184 @@
+"""Persistent application settings and XDG paths."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from . import APP_ID
+
+DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
+DEFAULT_PORT = 8000
+CONTAINER_NAME = "vinodeck-server"
+PULL_CONTAINER_PREFIX = "vinodeck-pull"
+DEFAULT_START_TIMEOUT = 600
+
+
+def _xdg(variable: str, fallback: str) -> Path:
+    value = os.environ.get(variable, "").strip()
+    return Path(value).expanduser() if value else Path.home() / fallback
+
+
+def config_dir() -> Path:
+    override = os.environ.get("VINODECK_CONFIG_DIR", "").strip()
+    return Path(override).expanduser() if override else _xdg("XDG_CONFIG_HOME", ".config") / APP_ID
+
+
+def cache_dir() -> Path:
+    override = os.environ.get("VINODECK_CACHE_DIR", "").strip()
+    return Path(override).expanduser() if override else _xdg("XDG_CACHE_HOME", ".cache") / APP_ID
+
+
+def data_dir() -> Path:
+    override = os.environ.get("VINODECK_DATA_DIR", "").strip()
+    return Path(override).expanduser() if override else _xdg("XDG_DATA_HOME", ".local/share") / APP_ID
+
+
+def state_file() -> Path:
+    return config_dir() / "state.json"
+
+
+def catalog_cache_file() -> Path:
+    return cache_dir() / "catalog.json"
+
+
+def model_details_cache_file() -> Path:
+    return cache_dir() / "model_details.json"
+
+
+def deployment_dir() -> Path:
+    return data_dir() / "deployment"
+
+
+def default_models_dir() -> str:
+    for variable in ("VINODECK_MODELS_DIR", "OPENVINO_MODELS_DIR"):
+        value = os.environ.get(variable, "").strip()
+        if value:
+            return os.path.abspath(os.path.expanduser(value))
+    return os.path.abspath(os.path.expanduser("~/models"))
+
+
+def start_timeout() -> int:
+    """Seconds to wait for models to load; override with VINODECK_START_TIMEOUT (tests use a small value)."""
+    try:
+        return max(1, int(os.environ.get("VINODECK_START_TIMEOUT", str(DEFAULT_START_TIMEOUT))))
+    except ValueError:
+        return DEFAULT_START_TIMEOUT
+
+
+ACCELERATORS = ("CPU", "GPU", "NPU", "MULTI")
+DEFAULT_ROW_MODE = "CPU"
+
+
+@dataclass
+class Settings:
+    language: str = ""  # "" follows the system locale
+    theme: str = "dark"  # system | light | dark
+    port: int = DEFAULT_PORT
+    localhost_only: bool = True
+    verbose: bool = False
+    image: str = DEFAULT_IMAGE
+    models_dir: str = field(default_factory=default_models_dir)
+    rows: list[dict] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.normalize()
+
+    def normalize(self) -> None:
+        if self.theme not in ("system", "light", "dark"):
+            self.theme = "dark"
+        if self.language not in ("", "system", "ru", "en"):
+            self.language = ""
+        try:
+            self.port = int(self.port)
+        except (TypeError, ValueError):
+            self.port = DEFAULT_PORT
+        if not (1024 <= self.port <= 65535):
+            self.port = DEFAULT_PORT
+        self.localhost_only = bool(self.localhost_only)
+        self.verbose = bool(self.verbose)
+        self.image = (self.image or DEFAULT_IMAGE).strip() or DEFAULT_IMAGE
+        self.models_dir = os.path.abspath(os.path.expanduser(str(self.models_dir or default_models_dir())))
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for item in self.rows or []:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path", "")).strip().strip("/")
+            if not path or path in seen:
+                continue
+            mode = str(item.get("mode", DEFAULT_ROW_MODE)).upper()
+            if mode not in ACCELERATORS:
+                mode = DEFAULT_ROW_MODE
+            rows.append({"path": path, "mode": mode})
+            seen.add(path)
+        self.rows = rows
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Settings":
+        if not isinstance(raw, dict):
+            return cls()
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        data = {k: v for k, v in raw.items() if k in known}
+        # An empty stored models_dir means "use the default", which may have moved since.
+        if not data.get("models_dir"):
+            data.pop("models_dir", None)
+        return cls(**data)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Settings":
+        target = path or state_file()
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        return cls.from_dict(raw)
+
+    def save(self, path: Path | None = None) -> None:
+        target = path or state_file()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False, prefix=".state-") as tmp:
+            tmp.write(payload)
+            tmp_path = Path(tmp.name)
+        os.replace(tmp_path, target)
+
+    # --- convenience helpers -------------------------------------------------
+    def add_row(self, path: str, mode: str = DEFAULT_ROW_MODE) -> bool:
+        path = path.strip("/")
+        if not path or any(row["path"] == path for row in self.rows):
+            return False
+        self.rows.append({"path": path, "mode": mode if mode in ACCELERATORS else DEFAULT_ROW_MODE})
+        return True
+
+    def remove_row(self, path: str) -> None:
+        self.rows = [row for row in self.rows if row["path"] != path]
+
+    def set_row_mode(self, path: str, mode: str) -> None:
+        for row in self.rows:
+            if row["path"] == path and mode in ACCELERATORS:
+                row["mode"] = mode
+
+    def prune_missing(self, models_dir: str | os.PathLike | None = None) -> list[str]:
+        """Drop rows whose folders no longer exist; return removed paths."""
+        base = Path(models_dir or self.models_dir)
+        keep, removed = [], []
+        for row in self.rows:
+            if (base / row["path"]).is_dir():
+                keep.append(row)
+            else:
+                removed.append(row["path"])
+        self.rows = keep
+        return removed
+
+    @property
+    def models_path(self) -> Path:
+        return Path(self.models_dir)
+
+    def base_url(self, host: str = "127.0.0.1") -> str:
+        return f"http://{host}:{self.port}"

@@ -1,0 +1,37 @@
+name: Предложение улучшения
+description: Идея новой возможности или изменения в интерфейсе
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу это решает?
+      description: Опишите ситуацию, в которой сейчас неудобно или не хватает возможности
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как это должно выглядеть и работать
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы
+      description: Что ещё рассматривали или как обходитесь сейчас
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      options:
+        - Сервер и Docker
+        - Каталог моделей и загрузка
+        - Локальная библиотека
+        - Песочница (чат, эмбеддинги)
+        - Настройки и темы
+        - Интерфейс и локализация
+        - Упаковка AppImage
+        - Другое

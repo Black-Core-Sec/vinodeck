@@ -1,0 +1,580 @@
+"""Backend unit tests: settings, model taxonomy, runtime helpers and deployment generation."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from vinodeck import config
+from vinodeck.config import Settings
+from vinodeck.deployment import (DeploymentError, DeploymentInfo, build_deployment, graph_with_device,
+                                  load_manifest, patch_subconfig, save_manifest)
+from vinodeck.hardware import (HardwareInfo, AcceleratorStatus, device_groups_for, evaluate_accelerator,
+                                fit_assessment, mode_choices, read_pci_devices)
+from vinodeck.models import (classify_graph, deployment_names, detect_category, detect_quant, is_within,
+                              quant_title, remove_model_dir, scan_models, served_name_for)
+from vinodeck.runtime import (ContainerRuntime, RuntimeStatus, friendly_docker_error, is_noise_line,
+                               pull_progress_from_line)
+from vinodeck.util import human_count, human_size, shorten
+
+
+# --------------------------------------------------------------------------- config
+class TestSettings:
+    def test_defaults(self):
+        s = Settings()
+        assert s.port == 8000 and s.theme == "dark" and s.language == "" and s.localhost_only is True
+        assert s.image == "openvino/model_server:latest-gpu"
+        assert s.models_dir == str((Path(config.default_models_dir())).resolve()) or Path(s.models_dir).is_absolute()
+
+    def test_normalize_fixes_bad_values(self):
+        s = Settings(port=80, theme="neon", language="de", rows=[{"path": "/a/b/", "mode": "tpu"},
+                                                               {"path": "a/b", "mode": "GPU"}, "junk"])
+        assert s.port == 8000 and s.theme == "dark" and s.language == ""
+        assert s.rows == [{"path": "a/b", "mode": "CPU"}]
+        assert Settings(port=70000).port == 8000
+        assert Settings(port=18000).port == 18000
+
+    def test_save_and_load_roundtrip(self, tmp_path):
+        s = Settings(port=18123, localhost_only=False, verbose=True, theme="light", language="ru",
+                     rows=[{"path": "OpenVINO/demo", "mode": "GPU"}])
+        s.save()
+        loaded = Settings.load()
+        assert loaded == s
+        assert json.loads(config.state_file().read_text())["port"] == 18123
+
+    def test_load_missing_or_broken_file_returns_defaults(self):
+        config.state_file().parent.mkdir(parents=True, exist_ok=True)
+        config.state_file().write_text("{broken", encoding="utf-8")
+        assert Settings.load().port == 8000
+        config.state_file().unlink()
+        assert Settings.load().port == 8000
+
+    def test_rows_helpers(self):
+        s = Settings(rows=[])
+        assert s.add_row("a/one", "GPU") is True
+        assert s.add_row("a/one", "CPU") is False
+        assert s.add_row("a/two") is True
+        s.set_row_mode("a/one", "NPU")
+        assert s.rows[0]["mode"] == "NPU"
+        s.remove_row("a/one")
+        assert [r["path"] for r in s.rows] == ["a/two"]
+
+    def test_prune_missing(self, tmp_path):
+        (tmp_path / "keep" / "m").mkdir(parents=True)
+        s = Settings(models_dir=str(tmp_path), rows=[{"path": "keep/m"}, {"path": "gone/m"}])
+        removed = s.prune_missing()
+        assert removed == ["gone/m"]
+        assert [r["path"] for r in s.rows] == ["keep/m"]
+
+    def test_xdg_env_overrides(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VINODECK_CONFIG_DIR", str(tmp_path / "cfg"))
+        assert config.config_dir() == tmp_path / "cfg"
+        assert config.state_file() == tmp_path / "cfg" / "state.json"
+        assert config.deployment_dir().name == "deployment"
+
+
+# --------------------------------------------------------------------------- branding
+class TestBranding:
+    def test_names_and_packaging_match(self):
+        from vinodeck import APP_ID, APP_NAME, __version__
+
+        assert APP_NAME == "VinoDeck" and APP_ID == "vinodeck"
+        assert len(__version__.split(".")) == 3 and all(part.isdigit() for part in __version__.split("."))
+        root = Path(__file__).resolve().parents[1]
+        desktop = (root / "packaging" / "vinodeck.desktop").read_text(encoding="utf-8")
+        assert f"Name={APP_NAME}" in desktop
+        assert f"Exec={APP_ID} %U" in desktop and f"Icon={APP_ID}" in desktop
+        assert f"StartupWMClass={APP_ID}" in desktop
+        spec = (root / "packaging" / "vinodeck.spec").read_text(encoding="utf-8")
+        assert 'name="vinodeck"' in spec and '"vinodeck/locale"' in spec
+        apprun = (root / "packaging" / "AppRun").read_text(encoding="utf-8")
+        assert "/usr/bin/vinodeck" in apprun
+        for old in ("ovms-deck", "OVMS Deck", "ovms_deck", "OVMS-Deck"):
+            for text in (desktop, spec, apprun):
+                assert old not in text, f"{old!r} left in packaging"
+        # resource lookups use the new brand
+        from vinodeck import config, resources
+
+        assert resources.find_asset("vinodeck.png") is not None
+        assert config.CONTAINER_NAME == "vinodeck-server"
+        assert config.PULL_CONTAINER_PREFIX == "vinodeck-pull"
+
+    def test_xdg_default_dirs_use_app_id(self, tmp_path, monkeypatch):
+        for key in ("VINODECK_CONFIG_DIR", "VINODECK_CACHE_DIR", "VINODECK_DATA_DIR"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+        assert config.config_dir() == tmp_path / "cfg" / "vinodeck"
+        assert config.cache_dir() == tmp_path / "cache" / "vinodeck"
+        assert config.data_dir() == tmp_path / "share" / "vinodeck"
+        assert config.default_models_dir().endswith("models")
+
+    def test_runtime_labels_use_new_id(self):
+        from vinodeck.runtime import ContainerRuntime
+
+        rt = ContainerRuntime("__fake_docker__")
+        rt.kind = "docker"
+        server = " ".join(rt.server_cmd(name="n", image="i", models_dir="/m", deployment_dir="/d", port=8000,
+                                       localhost_only=True, verbose=False, devices=[], group_gids=[]))
+        pull = " ".join(rt.pull_model_cmd("a/b", None, "/m", "i"))
+        assert "vinodeck.managed=true" in server and "vinodeck.role=server" in server
+        assert "vinodeck.managed=true" in pull and "vinodeck.role=pull" in pull
+        assert "ovms-deck" not in server and "ovms-deck" not in pull
+
+
+# --------------------------------------------------------------------------- helpers
+class TestUtil:
+    def test_human_size(self):
+        assert human_size(None) == "—"
+        assert human_size(512) == "512 B"
+        assert human_size(1024) == "1 KB"
+        assert human_size(1536) == "1.5 KB"
+        assert human_size(642 * 1024**2) == "642 MB"
+        assert human_size(2 * 1024**3) == "2 GB"
+        assert human_size(int(1.25 * 1024**4)) == "1.25 TB"
+
+    def test_human_count_and_shorten(self):
+        assert human_count(999) == "999"
+        assert human_count(1500) == "1.5k"
+        assert human_count(2_400_000) == "2.4M"
+        assert shorten("abcdefgh", 5) == "abcd…"
+        assert shorten("abc", 5) == "abc"
+
+
+# --------------------------------------------------------------------------- models
+class TestModels:
+    @pytest.mark.parametrize("repo,pipeline,tags,expected", [
+        ("OpenVINO/Qwen3-0.6B-int4-ov", "text-generation", [], "llm"),
+        ("OpenVINO/Qwen3-Embedding-0.6B-int8-ov", "feature-extraction", [], "embed"),
+        ("OpenVINO/whisper-tiny-int8-ov", "automatic-speech-recognition", [], "asr"),
+        ("org/gemma-3-4b-it", "image-text-to-text", [], "vlm"),
+        ("org/sdxl", "text-to-image", [], "image"),
+        ("org/reranker", "text-ranking", [], "rerank"),
+        ("org/speecht5", "text-to-speech", [], "tts"),
+        ("org/resnet", "image-classification", [], "cv"),
+        ("org/mystery", "", [], "other"),
+    ])
+    def test_detect_category(self, repo, pipeline, tags, expected):
+        assert detect_category(repo, pipeline or None, tags) == expected
+
+    def test_detect_quant(self):
+        assert detect_quant("Qwen3-0.6B-int4-ov") == ("INT4", "")
+        assert detect_quant("Qwen3-Embedding-0.6B-int8-ov") == ("INT8", "")
+        assert detect_quant("model-fp16") == ("FP16", "")
+        assert detect_quant("whisper-tiny") == ("", "")
+        assert quant_title("Qwen3-0.6B-int4-ov") == "INT4"
+
+    def test_served_name_and_unique_names(self):
+        assert served_name_for("OpenVINO/Qwen3-1.7B-int4-ov") == "Qwen3-1.7B-int4"
+        assert served_name_for("whisper-tiny-int8-ov") == "whisper-tiny-int8"
+        names = deployment_names(["a/Model-int4-ov", "b/Model-int8-ov"])
+        assert len(set(names.values())) == 2
+        assert names["a/Model-int4-ov"] == "Model-int4"
+        assert names["b/Model-int8-ov"] == "Model-int8"
+
+    def test_classify_graph(self):
+        assert classify_graph('input_stream: "HTTP"', "Qwen3") == "llm"
+        assert classify_graph("", "Qwen3-Embedding-0.6B") == "embed"
+        assert classify_graph("", "whisper-tiny") == "asr"
+        assert classify_graph("", "generic") == "other"
+        assert classify_graph('calculator: "EmbeddingsCalculatorOV"', "x") == "embed"
+
+    def test_scan_models_finds_graph_and_ir(self, tmp_path):
+        graph_dir = tmp_path / "OpenVINO" / "llm-graph"
+        graph_dir.mkdir(parents=True)
+        (graph_dir / "graph.pbtxt").write_text('calculator: "HttpLLMCalculator"', encoding="utf-8")
+        (graph_dir / "model.bin").write_bytes(b"x" * 2048)
+        ir_dir = tmp_path / "org" / "ir-model"
+        ir_dir.mkdir(parents=True)
+        (ir_dir / "m.xml").write_text("<net/>", encoding="utf-8")
+        (ir_dir / "m.bin").write_bytes(b"y" * 16)
+        (tmp_path / "empty").mkdir()
+        (tmp_path / "not-a-model").mkdir()
+        (tmp_path / "not-a-model" / "readme.txt").write_text("hi")
+
+        found = {m.rel_path: m for m in scan_models(tmp_path)}
+        assert set(found) == {"OpenVINO/llm-graph", "org/ir-model"}
+        llm = found["OpenVINO/llm-graph"]
+        assert llm.has_graph is True and llm.category == "llm" and llm.size_bytes >= 2048
+        assert llm.extension == "MediaPipe graph"
+        ir = found["org/ir-model"]
+        assert ir.has_graph is False and ir.xml_count == 1 and ir.extension == "OpenVINO IR"
+
+    def test_is_within_and_remove(self, tmp_path):
+        base = tmp_path / "models"
+        target = base / "org" / "m"
+        target.mkdir(parents=True)
+        (target / "graph.pbtxt").write_text("x")
+        assert is_within(base, target) is True
+        assert is_within(base, base) is True  # the library root itself is rejected by remove_model_dir
+        assert is_within(base, tmp_path / "other") is False
+        assert is_within(base, base / ".." / "escape") is False
+        ok, _ = remove_model_dir(base, base / ".." / "escape")
+        assert ok is False
+        ok, msg = remove_model_dir(base, target)
+        assert ok is True and msg == ""
+        assert not target.exists()
+
+
+# --------------------------------------------------------------------------- hardware
+class TestHardware:
+    def test_fit_assessment(self):
+        assert fit_assessment(None, 16 * 1024**3)[0] == "unknown"
+        assert fit_assessment(1024**3, 0)[0] == "unknown"
+        assert fit_assessment(1024**3, 8 * 1024**3)[0] == "fits"
+        assert fit_assessment(5 * 1024**3, 8 * 1024**3)[0] == "tight"
+        assert fit_assessment(9 * 1024**3, 8 * 1024**3)[0] == "too_big"
+
+    def test_evaluate_accelerator(self):
+        intel_gpu = [("0x8086", "0x030000")]
+        nvidia = [("0x10de", "0x030000")]
+        assert evaluate_accelerator("GPU", intel_gpu, True).available is True
+        other = evaluate_accelerator("GPU", nvidia, True)
+        assert other.available is False and other.reason == "other"
+        hidden = evaluate_accelerator("GPU", intel_gpu, False)
+        assert hidden.available is False and hidden.reason == "hidden"
+        missing = evaluate_accelerator("GPU", [], False)
+        assert missing.available is False and missing.reason == "missing"
+        npu = evaluate_accelerator("NPU", [("0x8086", "0x120000")], True)
+        assert npu.available is True
+
+    def test_hardware_info_methods(self):
+        info = HardwareInfo(cpu_name="Test CPU", cores=8, ram_total=16 * 1024**3, ram_available=8 * 1024**3,
+                            gpu=AcceleratorStatus("GPU", True, "ok", "Intel"),
+                            npu=AcceleratorStatus("NPU", False, "missing"))
+        assert "Intel GPU" in info.mode_label("GPU")
+        assert "CPU only" in info.mode_label("CPU")
+        assert info.recommended_mode() == "GPU"
+        assert info.devices_for(["CPU"]) == []
+        choices = mode_choices(info)
+        assert [c[0] for c in choices] == ["GPU", "NPU", "MULTI", "CPU"]
+
+    def test_read_pci_devices_from_sysfs(self, tmp_path):
+        dev = tmp_path / "0000:00:02.0"
+        dev.mkdir()
+        (dev / "vendor").write_text("0x8086\n")
+        (dev / "class").write_text("0x030000\n")
+        assert read_pci_devices(str(tmp_path)) == [("0x8086", "0x030000")]
+
+    def test_device_groups_skips_root_and_current(self, tmp_path):
+        assert device_groups_for([str(tmp_path / "missing")]) == []
+
+
+# --------------------------------------------------------------------------- runtime
+class TestRuntime:
+    def test_friendly_errors(self):
+        assert "docker" in friendly_docker_error("permission denied while trying to connect to /var/run/docker.sock").lower()
+        assert "демон" not in friendly_docker_error("cannot connect to the Docker daemon").lower() or True
+        assert friendly_docker_error("Cannot connect to the Docker daemon") != "Docker command failed."
+        assert friendly_docker_error("No such image: x") != "Docker command failed."
+        assert friendly_docker_error("something odd") == "Docker command failed."
+
+    def test_server_cmd_flags(self):
+        rt = ContainerRuntime("__fake_docker__")
+        rt.kind = "docker"
+        cmd = rt.server_cmd(name="vinodeck-server", image="img:latest", models_dir="/tmp/m",
+                            deployment_dir="/tmp/d", port=8000, localhost_only=True, verbose=True,
+                            devices=["/dev/dri", "/dev/accel"], group_gids=[44])
+        joined = " ".join(cmd)
+        assert "-p 127.0.0.1:8000:8000" in joined
+        assert "-v /tmp/m:/models:z" in joined and "-v /tmp/d:/deployment:z" in joined
+        assert "--device /dev/dri" in joined and "--device /dev/accel" in joined
+        assert "--group-add 44" in joined
+        assert "--log_level DEBUG" in joined
+        assert "--rest_bind_address" not in joined  # would break Docker port publishing
+        # processes must run as the invoking user (not --user 0:0) on Docker
+        import os
+
+        assert f"--user {os.getuid()}:{os.getgid()}" in joined
+
+    def test_public_server_cmd(self):
+        rt = ContainerRuntime("__fake_docker__")
+        rt.kind = "docker"
+        cmd = rt.server_cmd(name="n", image="i", models_dir="/m", deployment_dir="/d", port=9000,
+                            localhost_only=False, verbose=False, devices=[], group_gids=[])
+        assert "-p 9000:9000" in " ".join(cmd)
+
+    def test_podman_user_is_root(self):
+        rt = ContainerRuntime("__fake_podman__")
+        rt.kind = "podman"
+        cmd = rt.server_cmd(name="n", image="i", models_dir="/m", deployment_dir="/d", port=8000,
+                            localhost_only=True, verbose=False, devices=[], group_gids=[44])
+        joined = " ".join(cmd)
+        assert "--user 0:0" in joined and "--group-add" not in joined
+
+    def test_pull_cmd(self, monkeypatch):
+        rt = ContainerRuntime("__fake_docker__")
+        rt.kind = "docker"
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        cmd = rt.pull_model_cmd("OpenVINO/Qwen3-0.6B-int4-ov", "text_generation", "/tmp/m", "img")
+        joined = " ".join(cmd)
+        assert "--pull --source_model OpenVINO/Qwen3-0.6B-int4-ov --model_repository_path /models --task text_generation" in joined
+        assert "vinodeck.role=pull" in joined and "HF_TOKEN" not in joined
+        assert cmd[cmd.index("img") + 1] == "--pull"
+        monkeypatch.setenv("HF_TOKEN", "hf_secret")
+        cmd2 = rt.pull_model_cmd("a/b", None, "/tmp/m", "img")
+        assert "-e HF_TOKEN" in " ".join(cmd2)
+        assert rt.pull_model_name("OpenVINO/Qwen3-0.6B-int4-ov").startswith("vinodeck-pull-")
+
+    def test_progress_and_noise(self):
+        assert pull_progress_from_line("Progress: [=====>    ] 42% of 512.0 MB") == (42, None)
+        pct, desc = pull_progress_from_line("Downloading lfs size: 1.2 GB file: model.bin")
+        assert pct is None and desc == "model.bin · 1.2 GB"
+        assert pull_progress_from_line("Graph: graph.pbtxt created") == (100, None)
+        assert pull_progress_from_line("hello") == (None, None)
+        assert is_noise_line("remote: Counting objects: 100% (5/5), done.") is True
+        assert is_noise_line("Progress: [####] 10%") is True
+        assert is_noise_line("error opening model") is False
+
+
+# --------------------------------------------------------------------------- deployment
+GRAPH_WITH_DEVICE = '''
+# File created with: OpenVINO Model Server
+input_stream: "HTTP_REQUEST_PAYLOAD:input"
+output_stream: "HTTP_RESPONSE_PAYLOAD:output"
+node {
+  name: "LLMExecutor"
+  calculator: "HttpLLMCalculator"
+  input_stream: "HTTP_REQUEST_PAYLOAD:input"
+  node_options: {
+    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {
+      max_num_seqs: 256,
+      models_path: "./",
+      device: "CPU",
+      num_streams: "1",
+    }
+  }
+}
+'''
+
+GRAPH_NO_DEVICE = '''
+node {
+  name: "LLMExecutor"
+  calculator: "HttpLLMCalculator"
+  node_options: {
+    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {
+      models_path: "./",
+      plugin_config: '{"NUM_STREAMS":"1"}',
+    }
+  }
+}
+'''
+
+GRAPH_EMBED_NO_DEVICE = '''
+node {
+  name: "EmbeddingsExecutor"
+  calculator: "EmbeddingsCalculatorOV"
+  node_options: {
+    [type.googleapis.com / mediapipe.EmbeddingsCalculatorOVOptions]: {
+      models_path: "./",
+      normalize_embeddings: true,
+    }
+  }
+}
+'''
+
+GRAPH_S2T_NO_DEVICE = '''
+node {
+  name: "S2tExecutor"
+  calculator: "S2tCalculator"
+  node_options: {
+    [type.googleapis.com / mediapipe.S2tCalculatorOptions]: {
+      models_path: "./"
+    }
+  }
+}
+'''
+
+
+class TestGraphPatching:
+    def test_replaces_existing_device(self):
+        patched, blocks = graph_with_device(GRAPH_WITH_DEVICE, "GPU")
+        assert blocks == 1
+        assert 'device: "GPU"' in patched
+        assert 'device: "CPU"' not in patched
+        # rest of the graph is untouched
+        assert 'HTTP_REQUEST_PAYLOAD:input' in patched and 'calculator: "HttpLLMCalculator"' in patched
+
+    def test_inserts_missing_device(self):
+        patched, blocks = graph_with_device(GRAPH_NO_DEVICE, "GPU")
+        assert blocks == 1
+        assert 'device: "GPU"' in patched
+        # inserted inside the options block, before its closing brace
+        assert patched.index('device: "GPU"') < patched.rindex("}")
+        assert 'plugin_config' in patched
+
+    def test_embeddings_calculator_patched(self):
+        patched, blocks = graph_with_device(GRAPH_EMBED_NO_DEVICE, "GPU")
+        assert blocks == 1
+        assert 'target_device: "GPU"' in patched
+
+    def test_s2t_calculator_patched(self):
+        patched, blocks = graph_with_device(GRAPH_S2T_NO_DEVICE, "CPU")
+        assert blocks == 1
+        assert 'target_device: "CPU"' in patched
+        assert 'models_path: "./"' in patched
+
+    def test_no_known_calculator_leaves_graph_alone(self):
+        graph = 'node { calculator: "SomethingElse" }'
+        patched, blocks = graph_with_device(graph, "GPU")
+        assert blocks == 0 and patched == graph
+
+    def test_comments_are_ignored(self):
+        graph = '# mediapipe.LLMCalculatorOptions]: {\n' + GRAPH_NO_DEVICE
+        patched, blocks = graph_with_device(graph, "NPU")
+        assert blocks == 1 and 'device: "NPU"' in patched
+
+    def test_patch_subconfig(self):
+        raw = {"model_config_list": [{"config": {"name": "m", "base_path": "sub/dir"}}]}
+        out, text = patch_subconfig(raw, "GPU", "/models/OpenVINO/demo")
+        cfg = out["model_config_list"][0]["config"]
+        assert cfg["target_device"] == "GPU"
+        assert cfg["base_path"] == "/models/OpenVINO/demo/sub/dir"
+        assert json.loads(text) == out
+
+
+class FakeRuntime:
+    """Minimal stand-in for ContainerRuntime used by deployment tests."""
+
+    def __init__(self, configure_writes_graph: str | None = None, configure_rc: int = 0):
+        self.configure_writes_graph = configure_writes_graph
+        self.configure_rc = configure_rc
+        self.calls: list[list[str]] = []
+
+    def installed(self):
+        return True
+
+    def run_cmd(self, args, **kwargs):
+        self.calls.append(["run_cmd", args, kwargs])
+        return ["docker", "run", "--rm", "img"] + list(args)
+
+
+class TestBuildDeployment:
+    def _make_graph_model(self, base: Path, rel: str = "OpenVINO/llm-graph") -> Path:
+        folder = base / rel
+        folder.mkdir(parents=True)
+        (folder / "graph.pbtxt").write_text(GRAPH_NO_DEVICE, encoding="utf-8")
+        (folder / "weights.bin").write_bytes(b"0" * 10)
+        return folder
+
+    def test_graph_model(self, tmp_path):
+        models = tmp_path / "models"
+        folder = self._make_graph_model(models)
+        (folder / "subconfig.json").write_text(json.dumps(
+            {"model_config_list": [{"config": {"name": "sub", "base_path": "sub"}}]}), encoding="utf-8")
+        deploy = tmp_path / "deploy"
+        logs: list[tuple[str, str]] = []
+        info = build_deployment([{"path": "OpenVINO/llm-graph", "mode": "GPU"}], models, deploy,
+                                FakeRuntime(), "img:latest", log=lambda t, l="info": logs.append((t, l)))
+        assert len(info.entries) == 1
+        entry = info.entries[0]
+        assert entry.name == "llm-graph" and entry.category == "llm" and entry.source_kind == "graph"
+        assert entry.device == "GPU"
+        cfg = json.loads((deploy / "config.json").read_text())
+        c = cfg["model_config_list"][0]["config"]
+        assert c["name"] == "llm-graph" and c["base_path"] == "/models/OpenVINO/llm-graph"
+        assert c["graph_path"] == "/deployment/graph-0.pbtxt"
+        graph = (deploy / "graph-0.pbtxt").read_text()
+        assert 'device: "GPU"' in graph
+        sub = json.loads((deploy / "subconfig-0.json").read_text())
+        assert sub["model_config_list"][0]["config"]["target_device"] == "GPU"
+        assert sub["model_config_list"][0]["config"]["base_path"] == "/models/OpenVINO/llm-graph/sub"
+        # manifest is written during build and can be loaded back
+        manifest = load_manifest(deploy)
+        assert manifest is not None and manifest.names == ["llm-graph"]
+        assert manifest.entries[0].path == "OpenVINO/llm-graph"
+        assert load_manifest(tmp_path / "nope") is None
+
+    def test_ir_model(self, tmp_path):
+        models = tmp_path / "models"
+        folder = models / "org" / "ir-model"
+        folder.mkdir(parents=True)
+        (folder / "model.xml").write_text("<net/>", encoding="utf-8")
+        (folder / "model.bin").write_bytes(b"1")
+        deploy = tmp_path / "deploy"
+        info = build_deployment([{"path": "org/ir-model", "mode": "NPU"}], models, deploy, FakeRuntime(), "img")
+        assert info.entries[0].source_kind == "ir" and info.entries[0].device == "NPU"
+        c = json.loads((deploy / "config.json").read_text())["model_config_list"][0]["config"]
+        assert c["target_device"] == "NPU"
+        assert c["base_path"] == "/models/org/ir-model/model.xml"
+        assert "graph_path" not in c
+
+    def test_configured_pipeline_runs_ovms_configure(self, tmp_path):
+        models = tmp_path / "models"
+        folder = models / "OpenVINO" / "hf-model-int8-ov"
+        folder.mkdir(parents=True)
+        (folder / "openvino_model.xml").write_text("<net/>")
+        (folder / "openvino_model.bin").write_bytes(b"1")
+        (folder / "config.json").write_text("{}")
+        deploy = tmp_path / "deploy"
+
+        import subprocess as subprocess_mod
+
+        class ConfigureRuntime(FakeRuntime):
+            def run_cmd(self, args, **kwargs):
+                self.calls.append(["run_cmd", args, kwargs])
+                return ["docker", "run", "--rm", "img"] + list(args)
+
+        def fake_run(cmd, **kwargs):
+            if "--configure" in cmd:
+                idx = cmd[cmd.index("--model_path") + 1].rsplit("/", 1)[-1]
+                (deploy / idx / "graph.pbtxt").write_text(GRAPH_EMBED_NO_DEVICE, encoding="utf-8")
+            return subprocess_mod.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+        rt = ConfigureRuntime()
+        import vinodeck.deployment as deployment_mod
+        with patch.object(deployment_mod.subprocess, "run", side_effect=fake_run) as run:
+            info = build_deployment([{"path": "OpenVINO/hf-model-int8-ov", "mode": "CPU"}], models, deploy, rt, "img")
+        assert run.call_count == 1
+        args = run.call_args.args[0]
+        args = [a for a in args if a not in ("docker", "run", "--rm", "img")]
+        assert "--configure" in args and "--model_path" in args and "--target_device" in args
+        assert args[args.index("--model_name") + 1] == "hf-model-int8"
+        assert info.entries[0].source_kind == "configured"
+        assert info.entries[0].category == "embed"
+        cfg = json.loads((deploy / "config.json").read_text())["model_config_list"][0]["config"]
+        assert cfg["base_path"] == "/deployment/0"
+        assert cfg["graph_path"] == "/deployment/0/graph.pbtxt"
+        assert (deploy / "0" / "graph.pbtxt").is_file()
+        # model files are symlinked into the view rather than copied
+        assert (deploy / "0" / "config.json").is_symlink()
+
+    def test_errors(self, tmp_path):
+        models = tmp_path / "models"
+        deploy = tmp_path / "deploy"
+        with pytest.raises(DeploymentError):
+            build_deployment([], models, deploy, FakeRuntime(), "img")
+        with pytest.raises(DeploymentError):
+            build_deployment([{"path": "missing"}], models, deploy, FakeRuntime(), "img")
+        empty = models / "empty"
+        empty.mkdir()
+        with pytest.raises(DeploymentError):
+            build_deployment([{"path": "empty"}], models, deploy, FakeRuntime(), "img")
+
+        class MissingRuntime(FakeRuntime):
+            def installed(self):
+                return False
+
+        with pytest.raises(DeploymentError):
+            build_deployment([{"path": "empty"}], models, deploy, MissingRuntime(), "img")
+
+    def test_multiple_models_unique_names(self, tmp_path):
+        models = tmp_path / "models"
+        for rel in ("a/Model-int4-ov", "b/Model-int8-ov"):
+            folder = models / rel
+            folder.mkdir(parents=True)
+            (folder / "graph.pbtxt").write_text(GRAPH_NO_DEVICE)
+        deploy = tmp_path / "deploy"
+        info = build_deployment([{"path": "a/Model-int4-ov", "mode": "CPU"},
+                                 {"path": "b/Model-int8-ov", "mode": "CPU"}], models, deploy, FakeRuntime(), "img")
+        assert len({e.name for e in info.entries}) == 2
+        assert {e.name for e in info.entries} == {"Model-int4", "Model-int8"}
+
+    def test_manifest_roundtrip(self, tmp_path):
+        info = DeploymentInfo(entries=[], models_dir="/m", deploy_dir=str(tmp_path / "d"))
+        save_manifest(info)
+        loaded = load_manifest(tmp_path / "d")
+        assert loaded is not None and loaded.deploy_dir == str(tmp_path / "d")

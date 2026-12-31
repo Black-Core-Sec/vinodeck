@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vinodeck"
+dynamic = ["version"]
+description = "VinoDeck — local AI, docked. Desktop cockpit for OpenVINO Model Server in Docker"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "VinoDeck contributors" }]
+keywords = ["openvino", "ovms", "model-server", "docker", "gui", "pyside6", "appimage", "local-ai", "llm", "inference"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: X11 Applications :: Qt",
+  "Intended Audience :: Developers",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = [
+  "PySide6-Essentials>=6.7",
+  "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pyinstaller>=6.10",
+]
+
+[project.scripts]
+vinodeck = "vinodeck.app:main"
+
+[project.urls]
+Homepage = "https://github.com/Black-Core-Sec/vinodeck"
+Repository = "https://github.com/Black-Core-Sec/vinodeck"
+Issues = "https://github.com/Black-Core-Sec/vinodeck/issues"
+Releases = "https://github.com/Black-Core-Sec/vinodeck/releases"
+Changelog = "https://github.com/Black-Core-Sec/vinodeck/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vinodeck = ["locale/*.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "vinodeck.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

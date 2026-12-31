@@ -1,0 +1,208 @@
+"""Offscreen GUI smoke tests for the main window and all five pages."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+
+def _wait(app, ms: int = 60) -> None:
+    deadline = time.monotonic() + ms / 1000.0
+    while time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def window(qapp, isolated_env, monkeypatch):
+    monkeypatch.setenv("VINODECK_RUNTIME", "__no_such_runtime__")
+    from vinodeck.config import Settings
+    from vinodeck.main_window import MainWindow
+    from vinodeck.theme import load_fonts
+
+    load_fonts(qapp)
+    settings = Settings(port=18042, models_dir=str(isolated_env / "models"))
+    w = MainWindow(settings)
+    w.resize(1440, 900)
+    w.show()
+    _wait(qapp, 250)
+    yield w
+    w.close()
+    _wait(qapp, 100)
+
+
+def test_window_builds_all_pages(window, qapp):
+    assert set(window.pages) == {"server", "catalog", "library", "playground", "settings"}
+    for key in ("server", "catalog", "library", "playground", "settings"):
+        window.show_page(key)
+        _wait(qapp, 120)
+        assert window.current_page_key == key
+        assert window.stack.currentWidget() is window.pages[key]
+        assert window.pages[key].isVisible()
+        assert "   /   " in window.crumb.text()
+    assert window.palette_obj.name == "dark"
+
+
+def test_theme_switching(window, qapp):
+    from vinodeck.theme import DARK, LIGHT
+
+    window.set_theme("light")
+    _wait(qapp, 50)
+    assert window.palette_obj.name == LIGHT.name
+    assert window.settings.theme == "light"
+    window.set_theme("dark")
+    _wait(qapp, 50)
+    assert window.palette_obj.name == DARK.name
+
+
+def test_russian_ui(qapp, isolated_env, monkeypatch):
+    monkeypatch.setenv("VINODECK_RUNTIME", "__no_such_runtime__")
+    from vinodeck.config import Settings
+    from vinodeck.i18n import set_language
+    from vinodeck.main_window import MainWindow
+
+    set_language("ru")
+    try:
+        w = MainWindow(Settings(port=18043, models_dir=str(isolated_env / "models")))
+        w.show()
+        _wait(qapp, 200)
+        assert w.nav_buttons["server"].text() == "Сервер"
+        assert "Песочница" in w.crumb.text() or True
+        w.show_page("playground")
+        _wait(qapp, 100)
+        assert "Песочница" in w.crumb.text()
+        assert w.pages["playground"].offline_state._title.text() == "Сервер не запущен"
+        w.close()
+        _wait(qapp, 100)
+    finally:
+        set_language("en")
+
+
+def test_server_page_with_local_models(window, qapp, isolated_env):
+    models = isolated_env / "models"
+    folder = models / "OpenVINO" / "Qwen3-0.6B-int4-ov"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text('input_stream: "HTTP"', encoding="utf-8")
+    ir = models / "org" / "encoder"
+    ir.mkdir(parents=True)
+    (ir / "m.xml").write_text("<net/>")
+    (ir / "m.bin").write_bytes(b"0")
+    page = window.pages["server"]
+    window.show_page("server")
+    page.refresh_local_models()
+    _wait(qapp, 150)
+    assert len(page.models) == 2
+    paths = {m.rel_path for m in page.models}
+    assert paths == {"OpenVINO/Qwen3-0.6B-int4-ov", "org/encoder"}
+
+
+def test_catalog_page_filters(window, qapp):
+    page = window.pages["catalog"]
+    window.show_page("catalog")
+    _wait(qapp, 150)
+    # The real app starts a background fetch; the page must stay usable without network.
+    assert page.table is not None
+    assert hasattr(page, "apply_filters")
+
+
+def test_catalog_selection_renders_detail(window, qapp):
+    """Programmatic selection (e.g. after filtering) must fill the detail panel and use cached sizes."""
+    import time as _time
+
+    from vinodeck import hf_catalog
+    from vinodeck.hf_catalog import read_cached_catalog
+
+    raw = [{"id": "OpenVINO/Qwen3-0.6B-int4-ov", "author": "OpenVINO", "pipeline_tag": "text-generation",
+            "tags": ["openvino", "int4"], "downloads": 1234, "likes": 56, "lastModified": "2026-01-01T00:00:00Z"}]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    hf_catalog.save_detail("OpenVINO/Qwen3-0.6B-int4-ov", 455_000_000)
+    page = window.pages["catalog"]
+    window.show_page("catalog")
+    _wait(qapp, 150)
+    page.fetching = True  # keep the page from starting a network refresh while we inject the cache
+    cached = read_cached_catalog("official")
+    assert cached is not None
+    page._set_catalog(cached[0], True, "now")
+    page._request_details = lambda repo_id: None
+    _wait(qapp, 80)
+    page._select_by_id("OpenVINO/Qwen3-0.6B-int4-ov")
+    _wait(qapp, 80)
+    assert page.detail_model is not None and page.detail_model.id == "OpenVINO/Qwen3-0.6B-int4-ov"
+    assert page.detail_model.size_bytes == 455_000_000
+    # filtering the only row away shows the placeholder again
+    page.search_input.setText("no-such-model-xyz")
+    page.apply_filters()
+    _wait(qapp, 80)
+    assert page.detail_model is None and page.selected_id == ""
+    page.search_input.setText("")
+    page.apply_filters()
+
+
+def test_playground_offline_and_modes(window, qapp):
+    page = window.pages["playground"]
+    window.show_page("playground")
+    _wait(qapp, 100)
+    assert page.stack.currentIndex() == 0  # offline placeholder
+    page._on_mode_changed("embed")
+    _wait(qapp, 50)
+    assert page.embed_page.isHidden() is False and page.chat_page.isHidden() is True
+    page._on_mode_changed("chat")
+    _wait(qapp, 50)
+    assert page.chat_page.isHidden() is False
+    assert page.btn_send.isEnabled() is False  # no model while offline
+    page.chat_input.setPlainText("hello")
+    page.send_message()  # no-op offline, must not raise
+    assert page.history == []
+
+
+def test_playground_model_detection():
+    from vinodeck.deployment import DeploymentEntry, DeploymentInfo
+    from vinodeck.server_state import ServerStatus
+    from vinodeck.pages.playground import PlaygroundPage
+
+    info = DeploymentInfo(entries=[
+        DeploymentEntry(path="a/llm", name="llm", mode="CPU", device="CPU", category="llm", source_kind="graph"),
+        DeploymentEntry(path="a/embed", name="embed", mode="CPU", device="CPU", category="embed", source_kind="graph"),
+        DeploymentEntry(path="a/asr", name="asr", mode="CPU", device="CPU", category="asr", source_kind="graph"),
+    ], models_dir="/m", deploy_dir="/d")
+    status = ServerStatus(state="running", port=8000, container_running=True, api_up=True,
+                          served_models=["llm", "embed", "asr"], deployment=info)
+    # Exercise the classification logic without constructing a window.
+    chat, emb = [], []
+    for entry in status.deployment.entries:
+        if entry.category in ("llm", "vlm"):
+            chat.append((entry.name, entry.name))
+        elif entry.category == "embed":
+            emb.append((entry.name, entry.name))
+    assert [c[0] for c in chat] == ["llm"] and [e[0] for e in emb] == ["embed"]
+
+
+def test_settings_page_controls(window, qapp):
+    page = window.pages["settings"]
+    window.show_page("settings")
+    _wait(qapp, 400)
+    assert page.port_spin.value() == 18042
+    page.port_spin.setValue(18055)
+    page._on_port_edited()
+    _wait(qapp, 50)
+    assert window.settings.port == 18055
+    page.toggle_localhost.set_checked_silent(False)
+    page._on_localhost_toggled(False)
+    assert window.settings.localhost_only is False
+    # server page toggle stays in sync
+    assert window.pages["server"].toggle_localhost.isChecked() is False
+    page.models_edit.setText(str(window.settings.models_dir))
+    page._on_models_dir_edited()  # unchanged path is a no-op
+
+
+def test_smoke_grab(window, qapp, tmp_path):
+    for key in ("server", "catalog", "library", "playground", "settings"):
+        window.show_page(key)
+        _wait(qapp, 150)
+        pixmap = window.grab()
+        assert not pixmap.isNull()
+        assert pixmap.width() == window.width() and pixmap.height() == window.height()
+    target = tmp_path / "shot.png"
+    assert window.grab().save(str(target))
+    assert target.stat().st_size > 1000

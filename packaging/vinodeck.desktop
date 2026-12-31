@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VinoDeck
+Comment=Local AI, docked — OpenVINO Model Server in Docker with one click
+Comment[ru]=Локальный ИИ на палубе: OpenVINO Model Server в Docker в один клик
+Exec=vinodeck %U
+Icon=vinodeck
+Terminal=false
+Categories=Development;System;Utility;
+Keywords=OpenVINO;OVMS;Docker;AI;LLM;
+StartupNotify=true
+StartupWMClass=vinodeck

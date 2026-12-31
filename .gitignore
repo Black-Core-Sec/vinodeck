@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tests & tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# PyInstaller / AppImage build output (release binaries live in GitHub Releases)
+dist/
+*.AppDir/
+squashfs-root/
+*.spec.bak
+*.AppImage
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

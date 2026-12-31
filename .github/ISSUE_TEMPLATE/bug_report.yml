@@ -1,0 +1,60 @@
+name: Сообщение об ошибке
+description: Что-то работает не так — опишите проблему и приложите диагностику
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за отчёт! Проверьте, что версия VinoDeck и Docker указаны точно — это ускорит разбор.
+  - type: input
+    id: version
+    attributes:
+      label: Версия VinoDeck
+      description: Вывод `VinoDeck-*.AppImage --version` или `./run.sh --version`
+      placeholder: "VinoDeck 1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Окружение
+      description: Дистрибутив, версия ядра, Docker/Podman, видеокарта или NPU
+      placeholder: "Manjaro Linux x86_64, kernel 6.12, Docker 29.10, Intel UHD 620"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Открыть «Каталог моделей»
+        2. Скачать модель ...
+        3. Запустить сервер ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое и фактическое поведение
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи
+      description: Вставьте вывод из панели «Консоль» или запустите приложение с `--debug`
+      render: text
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      options:
+        - Сервер и Docker
+        - Каталог моделей и загрузка
+        - Локальная библиотека
+        - Песочница (чат, эмбеддинги)
+        - Настройки и темы
+        - Интерфейс и локализация
+        - Упаковка AppImage
+        - Другое
