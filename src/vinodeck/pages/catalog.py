@@ -747,7 +747,8 @@ class CatalogPage(BasePage):
         repo_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         repo_row.addWidget(repo_label, 1)
         btn_copy = IconButton(tr("Copy repository id"), "copy",
-                              slot=lambda rid=m.id: self.window.copy_text(rid, tr("Repository id copied")),
+                              slot=lambda _checked=False, rid=m.id: self.window.copy_text(
+                                  rid, tr("Repository id copied")),
                               size=28, icon_size=14)
         repo_row.addWidget(btn_copy)
         self.detail_layout.addLayout(repo_row)
@@ -819,7 +820,8 @@ class CatalogPage(BasePage):
         if supported:
             active = m.id in self.downloads
             btn = AppButton(tr("Downloading…") if active else tr("Download model"), "primary", "download",
-                            slot=lambda rid=m.id, tsk=m.task: self.start_download(rid, tsk, from_catalog=True),
+                            slot=lambda _checked=False, rid=m.id, tsk=m.task: self.start_download(
+                                rid, tsk, from_catalog=True),
                             icon_size=15)
             btn.setEnabled(not active)
             self.detail_layout.addWidget(btn)
@@ -836,7 +838,7 @@ class CatalogPage(BasePage):
         self.detail_layout.addWidget(hint)
 
         btn_page = AppButton(tr("Open on Hugging Face"), "secondary", "external",
-                             slot=lambda url=m.page_url: self.window.open_url(url), icon_size=14)
+                             slot=lambda _checked=False, url=m.page_url: self.window.open_url(url), icon_size=14)
         self.detail_layout.addWidget(btn_page)
 
     # --------------------------------------------------------------- downloads

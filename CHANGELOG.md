@@ -7,6 +7,16 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-31
+
+### Fixed
+
+- **Кнопка «Скачать модель».** `QPushButton.clicked` передаёт первым аргументом `checked` (bool), и он подменял
+  захваченный `repo_id` в lambda слота — клик падал с `AttributeError` в слоте и визуально «ничего не происходило».
+  `AppButton` и `IconButton` теперь вызывают слот без аргумента `checked`, а лямбды в каталоге и библиотеке явно
+  принимают `_checked=False`. Заодно исправлены кнопки «Копировать id репозитория», «Открыть на Hugging Face» и
+  «Использовать в сервере». Добавлены тесты на клик реальной кнопки и на слоты виджетов.
+
 ## [1.0.1] - 2026-12-31
 
 ### Fixed
@@ -43,6 +53,7 @@
 - **Качество.** Набор pytest-тестов (backend, каталог HF, API-клиент, локализация, offscreen-GUI, брендинг и
   версионирование), CI и workflow релиза GitHub Actions, скрипт `tools/bump_version.py`.
 
-[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.0

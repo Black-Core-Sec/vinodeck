@@ -83,7 +83,8 @@ class AppButton(QPushButton):
         if tooltip:
             self.setToolTip(tooltip)
         if slot is not None:
-            self.clicked.connect(slot)
+            # QPushButton.clicked carries a `checked` bool; never let it shift the slot's own default arguments.
+            self.clicked.connect(lambda _checked=False, _slot=slot: _slot())
         self._refresh_icon()
 
     def apply_theme(self, palette: Palette) -> None:
@@ -140,7 +141,7 @@ class IconButton(QPushButton):
         if tooltip:
             self.setToolTip(tooltip)
         if slot is not None:
-            self.clicked.connect(slot)
+            self.clicked.connect(lambda _checked=False, _slot=slot: _slot())
         self._refresh_icon()
 
     def set_icon(self, name: str) -> None:

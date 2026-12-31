@@ -91,22 +91,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.0.1 — `VinoDeck-1.0.1-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.0.2 — `VinoDeck-1.0.2-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.0.1-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.0.1-x86_64.AppImage
-./VinoDeck-1.0.1-x86_64.AppImage
+sha256sum -c VinoDeck-1.0.2-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.0.2-x86_64.AppImage
+./VinoDeck-1.0.2-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.0.1-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.0.2-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.1-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.2-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -126,7 +126,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.1-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.0.1-x86_64.AppImage --appimage-extract
+./VinoDeck-1.0.2-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -179,9 +179,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.0.1**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.0.2**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.0.1». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.0.2». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -316,7 +316,7 @@ PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, �
 python -m pytest tests
 ```
 
-Набор из 134 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор из 135 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки, оценка

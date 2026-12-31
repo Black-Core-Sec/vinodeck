@@ -140,9 +140,14 @@ def test_catalog_selection_renders_detail(window, qapp):
 
 
 def test_catalog_download_runs_and_reports_progress(window, qapp, isolated_env, monkeypatch):
-    """Downloading a catalog model must build the pull command, stream progress and find the new folder."""
+    """Clicking "Download model" must build the pull command, stream progress and find the new folder."""
     import sys
+    import time as _time
     from pathlib import Path
+
+    from vinodeck import hf_catalog
+    from vinodeck.hf_catalog import read_cached_catalog
+    from vinodeck.widgets import AppButton
 
     repo = "OpenVINO/Qwen3-0.6B-int4-ov"
     models_dir = isolated_env / "models"
@@ -171,12 +176,27 @@ def test_catalog_download_runs_and_reports_progress(window, qapp, isolated_env, 
             self.removed.append(name)
             return True, ""
 
+    raw = [{"id": repo, "author": "OpenVINO", "pipeline_tag": "text-generation",
+            "tags": ["openvino", "int4"], "downloads": 1, "likes": 1, "lastModified": "2026-01-01T00:00:00Z"}]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    hf_catalog.save_detail(repo, 455_000_000)
+
     fake = FakeRuntime()
     page = window.pages["catalog"]
     page.runtime = fake
     window.show_page("catalog")
     page.fetching = True  # keep the page from replacing the state while the fake pull runs
-    page.start_download(repo, "text_generation", from_catalog=True)
+    cached = read_cached_catalog("official")
+    page._set_catalog(cached[0], True, "now")
+    page._request_details = lambda repo_id: None
+    page._select_by_id(repo)
+    _wait(qapp, 80)
+    # Click the real button, not start_download() directly: QPushButton.clicked(checked) must not
+    # overwrite the repository id captured by the lambda.
+    buttons = [b for b in page.findChildren(AppButton) if b.text() == "Download model"]
+    assert len(buttons) == 1 and buttons[0].isEnabled()
+    buttons[0].click()
     assert repo in page.downloads
     assert not page.downloads_card.isHidden()
     deadline = time.monotonic() + 10
@@ -190,6 +210,17 @@ def test_catalog_download_runs_and_reports_progress(window, qapp, isolated_env, 
     assert "Download failed" not in log
     assert "name 'command_preview' is not defined" not in log
     assert log.count("$ ") >= 1
+
+
+def test_widget_slots_ignore_checked_signal_arg(qapp):
+    from vinodeck.widgets import AppButton, IconButton
+
+    calls: list[str] = []
+    btn = AppButton("Download", slot=lambda rid="REPO": calls.append(rid))
+    btn.click()
+    icon_btn = IconButton("Copy", "copy", slot=lambda rid="REPO": calls.append(rid))
+    icon_btn.click()
+    assert calls == ["REPO", "REPO"]
 
 
 def test_playground_offline_and_modes(window, qapp):
