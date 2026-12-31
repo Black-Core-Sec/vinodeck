@@ -139,6 +139,59 @@ def test_catalog_selection_renders_detail(window, qapp):
     page.apply_filters()
 
 
+def test_catalog_download_runs_and_reports_progress(window, qapp, isolated_env, monkeypatch):
+    """Downloading a catalog model must build the pull command, stream progress and find the new folder."""
+    import sys
+    from pathlib import Path
+
+    repo = "OpenVINO/Qwen3-0.6B-int4-ov"
+    models_dir = isolated_env / "models"
+
+    class FakeRuntime:
+        def __init__(self):
+            self.removed: list[str] = []
+
+        def pull_model_name(self, repo_id):
+            return "vinodeck-pull-test"
+
+        def pull_model_cmd(self, repo_id, task, folder, image, name=None):
+            assert repo_id == repo and task == "text_generation"
+            assert folder == str(models_dir) and image == window.settings.image and name == "vinodeck-pull-test"
+            target = str(Path(folder) / repo_id)
+            script = (
+                "import os, sys; os.makedirs(sys.argv[1], exist_ok=True); "
+                "open(os.path.join(sys.argv[1], 'graph.pbtxt'), 'w').write('x'); "
+                "print('Downloading lfs size: 1.50 MB file: /models/x.bin', flush=True); "
+                "print('Progress: [###] 42.00% of 1.50 MB [1.00 MB/s]', flush=True); "
+                "print('Graph: graph.pbtxt created', flush=True)"
+            )
+            return [sys.executable, "-c", script, target]
+
+        def remove_container(self, name, force=True):
+            self.removed.append(name)
+            return True, ""
+
+    fake = FakeRuntime()
+    page = window.pages["catalog"]
+    page.runtime = fake
+    window.show_page("catalog")
+    page.fetching = True  # keep the page from replacing the state while the fake pull runs
+    page.start_download(repo, "text_generation", from_catalog=True)
+    assert repo in page.downloads
+    assert not page.downloads_card.isHidden()
+    deadline = time.monotonic() + 10
+    while page.downloads and time.monotonic() < deadline:
+        _wait(qapp, 30)
+    assert not page.downloads, "download task did not finish"
+    assert not fake.removed, "a successful download must not remove containers"
+    assert (models_dir / repo / "graph.pbtxt").is_file()
+    log = window.console.toPlainText()
+    assert f"Download finished: {repo}" in log
+    assert "Download failed" not in log
+    assert "name 'command_preview' is not defined" not in log
+    assert log.count("$ ") >= 1
+
+
 def test_playground_offline_and_modes(window, qapp):
     page = window.pages["playground"]
     window.show_page("playground")

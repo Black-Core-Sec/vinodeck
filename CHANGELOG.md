@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-31
+
+### Fixed
+
+- **Загрузка моделей в каталоге.** Задача `pull` обращалась к `command_preview` без импорта, поэтому любое
+  скачивание модели сразу падало с ошибкой `name 'command_preview' is not defined`. Импорт добавлен, команда в
+  консоли теперь печатается один раз, прогресс сбрасывается при переходе к следующему файлу, а статус карточки
+  обновляется только через сигналы Qt. Добавлен сквозной GUI-тест загрузки.
+
 ## [1.0.0] - 2026-12-31
 
 Первый публичный релиз.
@@ -34,5 +43,6 @@
 - **Качество.** Набор pytest-тестов (backend, каталог HF, API-клиент, локализация, offscreen-GUI, брендинг и
   версионирование), CI и workflow релиза GitHub Actions, скрипт `tools/bump_version.py`.
 
-[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.0

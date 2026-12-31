@@ -19,7 +19,7 @@ from ..models import CATEGORIES, TASKS, detect_category, detect_quant, quant_ton
 from ..runtime import friendly_docker_error, is_noise_line, pull_progress_from_line
 from ..tasks import Task
 from ..theme import to_qcolor
-from ..util import human_count, human_size, relative_time, shorten
+from ..util import command_preview, human_count, human_size, relative_time, shorten
 from ..widgets import (AppButton, Badge, Card, EmptyState, IconButton, SegmentedControl, apply_theme_tree,
                        make_label)
 from .base import BasePage, clear_layout, divider, page_header
@@ -876,17 +876,16 @@ class CatalogPage(BasePage):
         def job(t: Task):
             cmd = runtime.pull_model_cmd(repo_id, task_name, models_dir, image, name=container_name)
             shown = command_preview(cmd)
-            t.cmd("$ " + shown)
             status_lines: list[str] = []
 
             def on_line(line: str) -> None:
                 pct, desc = pull_progress_from_line(line)
                 if pct is not None:
                     t.set_progress(pct)
-                    t.write(f"{pct}%", "dl")
                     return
                 if desc:
-                    card.set_status(desc)
+                    # A new file starts its own progress bar; reset it so the previous 100% does not linger.
+                    t.set_progress(0)
                     t.write(f"__status__{desc}", "dl")
                     return
                 if is_noise_line(line):
