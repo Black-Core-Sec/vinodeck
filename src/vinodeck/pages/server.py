@@ -490,10 +490,11 @@ class ServerPage(BasePage):
             self._update_summary()
             self._update_dirty_badge()
 
-    def _on_alias_edited(self, widget: dict) -> None:
+    def _commit_alias(self, widget: dict, *, notify: bool = False) -> bool:
+        """Apply the alias field text to its row; returns True when the row changed."""
         row = widget["row"]
         if not any(r is row for r in self.settings.rows):
-            return
+            return False
         edit: QLineEdit = widget["alias_edit"]
         raw = edit.text()
         alias = sanitize_alias(raw)
@@ -503,22 +504,42 @@ class ServerPage(BasePage):
             edit.blockSignals(False)
         current = sanitize_alias(row.get("alias", ""))
         if alias == current:
-            return
+            return False
         if alias and any(r is not row and sanitize_alias(r.get("alias", "")) == alias
                          for r in self.settings.rows):
             edit.blockSignals(True)
             edit.setText(current)
             edit.blockSignals(False)
-            self.window.toast(tr("This alias is already used in the deployment"))
-            return
+            if notify:
+                self.window.toast(tr("This alias is already used in the deployment"))
+            return False
         if alias:
             row["alias"] = alias
         else:
             row.pop("alias", None)
+        return True
+
+    def _commit_pending_aliases(self) -> bool:
+        """Commit alias fields that were edited but have not emitted editingFinished yet."""
+        changed = False
+        for widget in self.row_widgets:
+            changed = self._commit_alias(widget, notify=True) or changed
+        if changed:
+            self.settings.save()
+            self._refresh_plan_names()
+            self._update_endpoint_card()
+            self._update_dirty_badge()
+        return changed
+
+    def _on_alias_edited(self, widget: dict) -> None:
+        if not self._commit_alias(widget, notify=True):
+            return
         self.settings.save()
         self._refresh_plan_names()
         self._update_endpoint_card()
         self._update_dirty_badge()
+        if self.status.state in ("running", "starting"):
+            self.window.toast(tr("Alias saved. Restart the server to apply it to the API."))
 
     def _refresh_plan_names(self) -> None:
         planned = deployment_names_for_rows(self.settings.rows)
@@ -627,17 +648,21 @@ class ServerPage(BasePage):
         self.npu_badge.setToolTip(tr("The NPU uses shared system RAM."))
         self._update_dirty_badge()
 
-    def _update_dirty_badge(self) -> None:
+    def _is_deployment_dirty(self) -> bool:
         deployment = self.status.deployment if self.status else None
-        dirty = False
-        if deployment and self.status.state in ("running", "starting"):
-            current = [(r["path"], r["mode"], sanitize_alias(r.get("alias", "")),
-                        tuple(sorted(row_options(r).items())))
-                       for r in self.settings.rows]
-            deployed = [(e.path, e.mode, e.alias, tuple(sorted(normalize_model_options(e.options).items())))
-                        for e in deployment.entries]
-            dirty = current != deployed
+        if not deployment or self.status.state not in ("running", "starting"):
+            return False
+        current = [(r["path"], r["mode"], sanitize_alias(r.get("alias", "")),
+                    tuple(sorted(row_options(r).items())))
+                   for r in self.settings.rows]
+        deployed = [(e.path, e.mode, e.alias, tuple(sorted(normalize_model_options(e.options).items())))
+                    for e in deployment.entries]
+        return current != deployed
+
+    def _update_dirty_badge(self) -> None:
+        dirty = self._is_deployment_dirty()
         self.dirty_badge.setVisible(dirty)
+        self._update_controls()
 
     def _update_endpoint_card(self) -> None:
         port = self.settings.port
@@ -743,10 +768,18 @@ class ServerPage(BasePage):
             self.btn_stop.set_kind("stop", tr("Cancel start"), "x")
         else:
             self.btn_stop.set_kind("stop", tr("Stop"), "stop")
-            self.btn_start.setEnabled(can_launch and docker_ok and not stop_running and status.state in ("stopped", "error"))
+            restart = bool(self._is_deployment_dirty() and can_launch and docker_ok and not stop_running)
+            label = tr("Restart server") if restart else tr("Start server")
+            if self.btn_start.text() != label:
+                self.btn_start.set_kind("primary", label, "refresh" if restart else "play")
+            self.btn_start.setEnabled(
+                restart or (can_launch and docker_ok and not stop_running and status.state in ("stopped", "error")))
             managed = status.state in ("running", "starting", "error")
             self.btn_stop.setEnabled(managed and not stop_running)
-            if status.state == "external":
+            if restart:
+                self.btn_start.setToolTip(tr("Restart the server to apply the changed deployment "
+                                             "(for example, a new model alias)."))
+            elif status.state == "external":
                 self.btn_start.setToolTip(tr("Another OVMS instance occupies this port. Stop it or change the port."))
             elif not can_launch:
                 self.btn_start.setToolTip(tr("Add at least one local model to start the server."))
@@ -766,6 +799,7 @@ class ServerPage(BasePage):
                                tr("Another OVMS instance is already answering on port {port}. Stop it or choose "
                                   "another port in Settings.").format(port=self.settings.port))
             return
+        self._commit_pending_aliases()
         rows = [dict(r) for r in self.settings.rows]
         if not rows:
             self.window.toast(tr("Add at least one model first"))

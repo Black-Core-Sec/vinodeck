@@ -964,3 +964,54 @@ def test_detail_panel_badges_wrap_within_width(window, qapp):
     _wait(qapp, 50)
     assert long_badge.height() > long_badge.fontMetrics().height() * 2
     long_badge.deleteLater()
+
+def test_alias_change_while_running_offers_restart_and_commits_pending_edit(window, qapp, isolated_env, monkeypatch):
+    from vinodeck.deployment import DeploymentEntry, DeploymentInfo
+    from vinodeck.server_state import ServerStatus
+
+    models = isolated_env / "models"
+    folder = models / "OpenVINO" / "llm-one"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text(
+        'node {\n  calculator: "HttpLLMCalculator"\n  node_options: {\n'
+        '    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {\n'
+        '      models_path: "./",\n      device: "CPU",\n    }\n  }\n}\n', encoding="utf-8")
+    window.settings.add_row("OpenVINO/llm-one", "CPU")
+    page = window.pages["server"]
+    page.refresh_local_models()
+    window.show_page("server")
+    _wait(qapp, 120)
+
+    deployment = DeploymentInfo(entries=[DeploymentEntry(
+        path="OpenVINO/llm-one", name="llm-one", mode="CPU", device="CPU", category="llm",
+        source_kind="graph", options={}, alias="")], models_dir=str(models),
+        deploy_dir=str(isolated_env / "deployment"), port=window.settings.port)
+    status = ServerStatus(state="running", port=window.settings.port, container_running=True, api_up=True,
+                          served_models=["llm-one"], deployment=deployment)
+    page.update_status(status)
+    _wait(qapp, 60)
+    assert page.dirty_badge.isHidden()
+    assert page.btn_start.text() == "Start server"
+    assert not page.btn_start.isEnabled()
+
+    edit = page.row_widgets[0]["alias_edit"]
+    edit.setText("llm_model")
+    edit.editingFinished.emit()
+    _wait(qapp, 60)
+    assert window.settings.rows[0]["alias"] == "llm_model"
+    assert page.dirty_badge.isVisible()
+    assert page.btn_start.text() == "Restart server"
+    assert page.btn_start.isEnabled()
+
+    # Simulate a click on Restart while the line edit still has focus: pending text must be committed
+    # before the deployment row snapshot is captured for the background job.
+    edit.setText("coder_llm")
+    assert window.settings.rows[0]["alias"] == "llm_model"
+    captured = []
+    monkeypatch.setattr(window, "run_task", lambda task: captured.append(task) or task)
+    page.start_server()
+    _wait(qapp, 30)
+    assert window.settings.rows[0]["alias"] == "coder_llm"
+    assert [task.title for task in captured] == ["server-start"]
+    page.start_task = None
+
