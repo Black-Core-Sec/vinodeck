@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-31
+
+### Fixed
+
+- **Лишнее открытие папок в «Библиотеке».** Кнопка «Открыть папку» передавала `self.window.open_path(model.abs_path)`
+  в `slot=` напрямую, поэтому проводник запускался в момент построения панели деталей — при старте приложения и
+  каждом переключении вкладки. Теперь вызов обёрнут в лямбду и срабатывает только по клику; добавлен тест,
+  который проверяет, что открытие и переключение на страницу библиотеки не вызывают `open_path`.
+
 ## [1.0.2] - 2026-12-31
 
 ### Fixed
@@ -53,7 +62,8 @@
 - **Качество.** Набор pytest-тестов (backend, каталог HF, API-клиент, локализация, offscreen-GUI, брендинг и
   версионирование), CI и workflow релиза GitHub Actions, скрипт `tools/bump_version.py`.
 
-[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.0

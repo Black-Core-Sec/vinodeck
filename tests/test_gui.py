@@ -223,6 +223,30 @@ def test_widget_slots_ignore_checked_signal_arg(qapp):
     assert calls == ["REPO", "REPO"]
 
 
+def test_library_does_not_open_folders_until_button_click(window, qapp, isolated_env, monkeypatch):
+    """Rendering the library page must not launch a file manager; only the Open folder button may."""
+    folder = isolated_env / "models" / "OpenVINO" / "Qwen3-0.6B-int4-ov"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text('input_stream: "HTTP"', encoding="utf-8")
+    opened: list[str] = []
+    monkeypatch.setattr(window, "open_path", lambda path: opened.append(str(path)))
+    page = window.pages["library"]
+    window.show_page("library")
+    _wait(qapp, 250)
+    page.refresh(announce=False)
+    _wait(qapp, 200)
+    page.select_model("OpenVINO/Qwen3-0.6B-int4-ov")
+    _wait(qapp, 120)
+    assert opened == [], "opening or switching to the library page must not open the models folder"
+    from vinodeck.widgets import AppButton
+    buttons = [b for b in page.findChildren(AppButton) if b.text() == "Open folder"]
+    assert buttons
+    for button in buttons:
+        button.click()
+    _wait(qapp, 50)
+    assert str(folder) in opened
+
+
 def test_playground_offline_and_modes(window, qapp):
     page = window.pages["playground"]
     window.show_page("playground")

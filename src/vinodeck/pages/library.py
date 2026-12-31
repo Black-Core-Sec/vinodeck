@@ -403,7 +403,7 @@ class LibraryPage(BasePage):
         row_buttons = QHBoxLayout()
         row_buttons.setSpacing(8)
         btn_folder = AppButton(tr("Open folder"), "secondary", "folder",
-                               slot=self.window.open_path(model.abs_path), icon_size=14)
+                               slot=lambda _checked=False, p=model.abs_path: self.window.open_path(p), icon_size=14)
         btn_delete = AppButton(tr("Delete"), "danger", "trash", slot=self.delete_selected, icon_size=14)
         row_buttons.addWidget(btn_folder, 1)
         row_buttons.addWidget(btn_delete, 1)
