@@ -52,6 +52,28 @@
   и нужные группы доступа.
 - Панель **Консоль** внизу окна показывает выполняемые команды Docker и ход загрузки моделей, её можно свернуть.
 
+### Спекулятивное декодирование и возможности OpenVINO
+
+Кнопка **«Параметры OpenVINO»** (ползунки) в строке LLM/VLM-модели открывает диалог генерации:
+
+- **MTP (Multi-Token Prediction)** — если в папке модели есть `openvino_mtp_model.xml`, VinoDeck включает встроенную
+  голову предсказания; отдельная черновая модель не нужна.
+- **DFlash / EAGLE3 / DSpark / Fast Draft** — выберите папку черновой модели из локальной библиотеки (в ней должен
+  быть `openvino_model.xml`); OVMS сам определяет стратегию по файлам. Для черновой модели можно указать отдельное
+  устройство (`CPU`, `GPU`, `NPU`).
+- **KV-кэш и пакетная обработка** — точность `u8` / `u4`, кэширование префиксов, `dynamic_split_fuse`,
+  `max_num_seqs`, `max_num_batched_tokens`, фиксированный размер KV-кэша.
+- **Рассуждения и инструменты** — парсеры reasoning (`qwen3`, `gemma4`, `gptoss`, `onyx`, `minicpm5`, `lfm2`,
+  `devstral`) и tool-calling (`llama3`, `hermes3`, `phi4`, `mistral`, `qwen3coder` и др.), управляемая генерация
+  вызовов инструментов.
+- **MoE и пайплайн** — выгрузка экспертов MoE на диск (`offload_moe_ratio`), тип пайплайна
+  (`LM`, `LM_CB`, `VLM`, `VLM_CB`, `OMNI`).
+
+Выбранные параметры проверяются, записываются в `LLMCalculatorOptions` графа и отображаются сводкой в строке модели;
+для их применения перезапустите сервер. В «Песочнице» доступны параметры запроса: число черновых токенов
+(`num_assistant_tokens`) и древовидная генерация EAGLE3 (`branching_factor`, `tree_depth`). Возможности требуют
+образа OVMS с поддержкой спекулятивного декодирования (см. документацию `openvinotoolkit/model_server`).
+
 ### Каталог моделей
 
 - Каталог готовых OpenVINO-моделей с Hugging Face: вкладки **Официальные OpenVINO** и **Сообщество**, поиск,
@@ -76,6 +98,8 @@
 
 - **Чат** с потоковым выводом токенов, сворачиваемыми «Рассуждениями» (для reasoning-моделей), настройкой
   температуры и максимального числа токенов, остановкой генерации, копированием ответов и историей диалога.
+- **Спекулятивное декодирование**: число черновых токенов (`num_assistant_tokens`) и древовидная генерация EAGLE3
+  (`branching_factor`, `tree_depth`) для моделей, развёрнутых с MTP или черновой моделью.
 - **Эмбеддинги**: ввод двух текстов, косинусное сходство, словесная оценка («Очень близкий смысл» и т. п.) и
   превью векторов.
 
@@ -91,22 +115,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.0.3 — `VinoDeck-1.0.3-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.1.0 — `VinoDeck-1.1.0-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.0.3-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.0.3-x86_64.AppImage
-./VinoDeck-1.0.3-x86_64.AppImage
+sha256sum -c VinoDeck-1.1.0-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.1.0-x86_64.AppImage
+./VinoDeck-1.1.0-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.0.3-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.1.0-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.3-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.1.0-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -126,7 +150,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.0.3-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.0.3-x86_64.AppImage --appimage-extract
+./VinoDeck-1.1.0-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -179,9 +203,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.0.3**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.1.0**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.0.3». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.1.0». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -316,20 +340,22 @@ PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, �
 python -m pytest tests
 ```
 
-Набор из 136 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор из 150 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки, оценка
   аппаратных ускорителей, команды Docker/Podman, разбор прогресса загрузки, генерация развёртывания (графы,
-  IR, `--configure`), манифест, согласованность имени и упаковки (VinoDeck / `vinodeck`);
+  IR, `--configure`), нормализация и сводка параметров OpenVINO, патчинг `LLMCalculatorOptions`, проверка
+  MTP/DFlash, манифест, согласованность имени и упаковки (VinoDeck / `vinodeck`);
 - `tests/test_hf_catalog.py` — нормализация каталога Hugging Face, кэширование, устаревший кэш при лимитах,
   размеры моделей (сеть замокана);
 - `tests/test_api_client.py` — клиент OVMS против локального тестового HTTP-сервера: SSE-поток, `reasoning_content`,
-  UTF-8 без charset, отмена, эмбеддинги, ошибки, ожидание готовности;
+  UTF-8 без charset, `extra_body` для спекулятивного декодирования, отмена, эмбеддинги, ошибки, ожидание готовности;
 - `tests/test_i18n.py` — полнота русского каталога (каждая строка `tr(...)` переведена, плейсхолдеры совпадают),
   переключение языка;
 - `tests/test_gui.py` — дымовые тесты интерфейса: все пять страниц, темы, русский язык, выбор модели в каталоге,
-  офлайн-песочница, настройки, снимок окна;
+  офлайн-песочница, диалог «Параметры OpenVINO» (MTP, черновая модель, валидация), сводка параметров в строке
+  сервера, параметры спекулятивного декодирования в песочнице, настройки, снимок окна;
 - `tests/test_versioning.py` — SemVer-версия как единственный источник, динамическая версия в `pyproject.toml`,
   синхронность `CHANGELOG.md`, `tools/bump_version.py` (patch/minor/major, dry-run, коммит и тег, ошибки ввода),
   наличие CI/release-workflow.

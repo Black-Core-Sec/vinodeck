@@ -314,3 +314,155 @@ def test_smoke_grab(window, qapp, tmp_path):
     target = tmp_path / "shot.png"
     assert window.grab().save(str(target))
     assert target.stat().st_size > 1000
+
+
+def test_model_options_dialog_mtp_and_draft_validation(qapp, isolated_env, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from vinodeck.pages.model_options import ModelOptionsDialog
+
+    models = isolated_env / "models"
+    llm = models / "OpenVINO" / "llm-mtp"
+    llm.mkdir(parents=True)
+    (llm / "openvino_mtp_model.xml").write_text("<net/>")
+    plain = models / "OpenVINO" / "llm-plain"
+    plain.mkdir(parents=True)
+    draft = models / "OpenVINO" / "draft-dflash"
+    draft.mkdir(parents=True)
+    (draft / "openvino_model.xml").write_text("<net/>")
+    empty = models / "OpenVINO" / "draft-empty"
+    empty.mkdir(parents=True)
+
+    dialog = ModelOptionsDialog(None, model_path="OpenVINO/llm-mtp", category="llm",
+                                options={"spec_mode": "off"}, local_models=["OpenVINO/llm-mtp",
+                                "OpenVINO/llm-plain", "OpenVINO/draft-dflash", "OpenVINO/draft-empty"],
+                                models_dir=str(models))
+    assert dialog.draft_row.isHidden() is True
+    dialog.spec_combo.setCurrentIndex(dialog.spec_combo.findData("mtp"))
+    assert dialog.spec_device_row.isHidden() is False
+    assert "openvino_mtp_model.xml" in dialog.spec_hint.text()
+    dialog.kv_combo.setCurrentIndex(dialog.kv_combo.findData("u8"))
+    dialog.max_seqs_spin.setValue(32)
+    dialog.cache_spin.setValue(6)
+    dialog.toggle_prefix.setChecked(False)
+    dialog.toggle_tool_guided.setChecked(True)
+    dialog.tool_combo.setCurrentIndex(dialog.tool_combo.findData("hermes3"))
+    dialog.moe_spin.setValue(40)
+    dialog._save()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.result_options() == {
+        "spec_mode": "mtp", "kv_cache_precision": "u8", "prefix_caching": False,
+        "max_num_seqs": 32, "cache_size": 6, "tool_parser": "hermes3",
+        "tool_guided_generation": True, "offload_moe_ratio": "40",
+    }
+
+    # draft mode requires an existing draft folder with an IR file
+    dialog2 = ModelOptionsDialog(None, model_path="OpenVINO/llm-plain", category="llm",
+                                 options={"spec_mode": "mtp"}, local_models=["OpenVINO/draft-dflash",
+                                 "OpenVINO/draft-empty"], models_dir=str(models))
+    assert dialog2.spec_combo.currentData() == "mtp"
+    dialog2.spec_combo.setCurrentIndex(dialog2.spec_combo.findData("draft"))
+    assert dialog2.draft_row.isHidden() is False
+    dialog2.draft_combo.setCurrentText("")
+    dialog2._save()
+    assert dialog2.result() != QDialog.DialogCode.Accepted
+    assert dialog2.error_label.isHidden() is False and "Choose a draft model folder" in dialog2.error_label.text()
+    dialog2.draft_combo.setCurrentText("OpenVINO/llm-plain")
+    dialog2._save()
+    assert "separate folder" in dialog2.error_label.text()
+    dialog2.draft_combo.setCurrentText("OpenVINO/missing")
+    dialog2._save()
+    assert "not found" in dialog2.error_label.text()
+    dialog2.draft_combo.setCurrentText("OpenVINO/draft-empty")
+    dialog2._save()
+    assert "openvino_model.xml" in dialog2.error_label.text()
+    dialog2.draft_combo.setCurrentText("OpenVINO/draft-dflash")
+    dialog2.draft_device_combo.setCurrentIndex(dialog2.draft_device_combo.findData("GPU"))
+    dialog2._save()
+    assert dialog2.result() == QDialog.DialogCode.Accepted
+    assert dialog2.result_options() == {"spec_mode": "draft", "draft_path": "OpenVINO/draft-dflash",
+                                        "draft_device": "GPU"}
+
+    # MTP without a head is rejected, then reset restores defaults
+    dialog3 = ModelOptionsDialog(None, model_path="OpenVINO/llm-plain", category="llm",
+                                 options={"kv_cache_precision": "u8"}, local_models=[], models_dir=str(models))
+    dialog3.spec_combo.setCurrentIndex(dialog3.spec_combo.findData("mtp"))
+    dialog3._save()
+    assert dialog3.result() != QDialog.DialogCode.Accepted
+    assert "MTP is not available" in dialog3.error_label.text()
+    dialog3._reset()
+    assert dialog3.collect_options()["spec_mode"] == "off" and dialog3.kv_combo.currentData() == ""
+    assert dialog3.result_options() == {}
+
+
+def test_server_page_edit_options_saves_and_shows_summary(window, qapp, isolated_env, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+
+    from vinodeck.pages import server as server_mod
+    from vinodeck.pages.model_options import ModelOptionsDialog
+
+    models = isolated_env / "models"
+    folder = models / "OpenVINO" / "llm"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text(
+        'node {\n  calculator: "HttpLLMCalculator"\n  node_options: {\n'
+        '    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {\n'
+        '      models_path: "./",\n      device: "CPU",\n    }\n  }\n}\n', encoding="utf-8")
+    (folder / "openvino_mtp_model.xml").write_text("<net/>")
+    window.settings.add_row("OpenVINO/llm", "CPU")
+    page = window.pages["server"]
+    page.refresh_local_models()
+    window.show_page("server")
+    _wait(qapp, 120)
+
+    captured = {}
+
+    class FakeDialog(ModelOptionsDialog):
+        def __init__(self, parent, **kwargs):
+            captured.update(kwargs)
+            super().__init__(parent, **kwargs)
+
+        def exec(self):
+            self._result = {"spec_mode": "mtp", "kv_cache_precision": "u8", "reasoning_parser": "qwen3"}
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(server_mod, "ModelOptionsDialog", FakeDialog)
+    page.edit_options("OpenVINO/llm")
+    assert captured["models_dir"] == str(models)
+    assert captured["local_models"] == ["OpenVINO/llm"]
+    assert window.settings.rows[0]["options"] == {"spec_mode": "mtp", "kv_cache_precision": "u8",
+                                                  "reasoning_parser": "qwen3"}
+    # the rebuilt row shows the options summary in its sublabel
+    sublabels = [lbl.text() for lbl in page.findChildren(QLabel) if "API id:" in lbl.text()]
+    assert any("MTP" in text and "KV u8" in text and "reasoning: qwen3" in text for text in sublabels)
+    # non-LLM models cannot be edited
+    ir = models / "org" / "encoder"
+    ir.mkdir(parents=True)
+    (ir / "m.xml").write_text("<net/>")
+    (ir / "m.bin").write_bytes(b"0")
+    window.settings.add_row("org/encoder", "CPU")
+    page.refresh_local_models()
+    page.edit_options("org/encoder")
+    assert "options" not in window.settings.rows[1]
+
+
+def test_playground_speculative_extra_body(window, qapp):
+    page = window.pages["playground"]
+    window.show_page("playground")
+    _wait(qapp, 100)
+    assert page._build_extra_body() == {}
+    assert page.tree_box.isHidden() is True
+    page.assist_spin.setValue(6)
+    assert page._build_extra_body() == {"num_assistant_tokens": 6}
+    page.btn_tree.setChecked(True)
+    _wait(qapp, 30)
+    assert page.tree_box.isHidden() is False
+    page.branch_spin.setValue(4)
+    page.depth_spin.setValue(3)
+    assert page._build_extra_body() == {"num_assistant_tokens": 6, "branching_factor": 4, "tree_depth": 3}
+    page.assist_spin.setValue(0)
+    assert page._build_extra_body() == {"num_assistant_tokens": 5, "branching_factor": 4, "tree_depth": 3}
+    page.btn_tree.setChecked(False)
+    _wait(qapp, 30)
+    assert page.tree_box.isHidden() is True
+    assert page._build_extra_body() == {}

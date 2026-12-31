@@ -13,6 +13,7 @@ from ..config import ACCELERATORS
 from ..deployment import DeploymentInfo, build_deployment, deployment_names, save_manifest
 from ..hardware import device_groups_for, fit_assessment, mode_choices
 from ..i18n import tr
+from ..model_options import normalize_model_options, options_summary, row_options
 from ..models import scan_models
 from ..runtime import friendly_docker_error
 from ..server_state import ServerStatus
@@ -21,6 +22,7 @@ from ..util import command_preview, human_size, shorten
 from ..widgets import (AppButton, Badge, Card, ConfirmDialog, EmptyState, IconButton, ToggleRow, apply_theme_tree,
                        make_label)
 from .base import BasePage, clear_layout, divider, page_header
+from .model_options import ModelOptionsDialog
 
 STATUS_TITLES = {
     "running": "Server is running",
@@ -380,12 +382,21 @@ class ServerPage(BasePage):
         accel_combo.setCurrentIndex(accel_index if accel_index >= 0 else accel_combo.count() - 1)
         layout.addWidget(accel_combo, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        btn_options = IconButton(tr("OpenVINO options"), "sliders",
+                                 slot=lambda _checked=False, p=row["path"]: self.edit_options(p))
+        is_llm = selected_model is not None and selected_model.category in ("llm", "vlm")
+        btn_options.setEnabled(is_llm)
+        btn_options.setToolTip(
+            tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
+            else tr("Generation options are available for LLM and VLM models."))
+        layout.addWidget(btn_options, 0, Qt.AlignmentFlag.AlignVCenter)
+
         btn_remove = IconButton(tr("Remove from deployment"), "trash", slot=lambda: self.remove_row(row["path"]))
         layout.addWidget(btn_remove, 0, Qt.AlignmentFlag.AlignVCenter)
 
         widget = {
             "frame": frame, "row": row, "model_combo": model_combo, "accel_combo": accel_combo,
-            "sublabel": sublabel, "planned": planned_names,
+            "sublabel": sublabel, "planned": planned_names, "options_btn": btn_options,
         }
         model_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_model_changed(w))
         accel_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_mode_changed(w))
@@ -400,8 +411,12 @@ class ServerPage(BasePage):
             widget["sublabel"].setText(tr("Folder not found in the model library"))
             widget["sublabel"].setObjectName("errorText")
         else:
-            widget["sublabel"].setText(tr("{task} · {size} · API id: {name}").format(
-                task=model.category_text, size=human_size(model.size_bytes), name=name))
+            text = tr("{task} · {size} · API id: {name}").format(
+                task=model.category_text, size=human_size(model.size_bytes), name=name)
+            summary = options_summary(row.get("options"))
+            if summary:
+                text += " · " + summary
+            widget["sublabel"].setText(text)
             widget["sublabel"].setObjectName("faint")
         widget["sublabel"].style().unpolish(widget["sublabel"])
         widget["sublabel"].style().polish(widget["sublabel"])
@@ -421,7 +436,15 @@ class ServerPage(BasePage):
             self.window.toast(tr("This model is already in the deployment"))
             return
         row["path"] = new_path
+        row.pop("options", None)  # options are model-specific (MTP head, draft folder)
         self.settings.save()
+        new_model = self._model_by_path().get(new_path)
+        is_llm = new_model is not None and new_model.category in ("llm", "vlm")
+        if "options_btn" in widget:
+            widget["options_btn"].setEnabled(is_llm)
+            widget["options_btn"].setToolTip(
+                tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
+                else tr("Generation options are available for LLM and VLM models."))
         self._refresh_plan_names()
         self._update_summary()
         self._update_endpoint_card()
@@ -474,6 +497,27 @@ class ServerPage(BasePage):
         self._update_endpoint_card()
         self._update_dirty_badge()
 
+    def edit_options(self, path: str) -> None:
+        row = next((r for r in self.settings.rows if r["path"] == path), None)
+        if row is None:
+            return
+        model = self._model_by_path().get(path)
+        if model is None or model.category not in ("llm", "vlm"):
+            self.window.toast(tr("Generation options are available for LLM and VLM models only"))
+            return
+        dialog = ModelOptionsDialog(
+            self, model_path=path, category=model.category, options=row_options(row),
+            local_models=[m.rel_path for m in self.models], models_dir=self.settings.models_dir,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.settings.set_row_options(path, dialog.result_options())
+            self.settings.save()
+            self._rebuild_rows()
+            self._update_summary()
+            self._update_endpoint_card()
+            self._update_dirty_badge()
+            self.window.toast(tr("OpenVINO options saved"))
+
     # ---------------------------------------------------------------- summaries
     def _selected_total(self) -> int:
         by_path = self._model_by_path()
@@ -499,8 +543,10 @@ class ServerPage(BasePage):
         deployment = self.status.deployment if self.status else None
         dirty = False
         if deployment and self.status.state in ("running", "starting"):
-            current = [(r["path"], r["mode"]) for r in self.settings.rows]
-            deployed = [(e.path, e.mode) for e in deployment.entries]
+            current = [(r["path"], r["mode"], tuple(sorted(row_options(r).items())))
+                       for r in self.settings.rows]
+            deployed = [(e.path, e.mode, tuple(sorted(normalize_model_options(e.options).items())))
+                        for e in deployment.entries]
             dirty = current != deployed
         self.dirty_badge.setVisible(dirty)
 

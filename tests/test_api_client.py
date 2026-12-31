@@ -14,6 +14,7 @@ from vinodeck.api_client import (ApiError, chat_completion, check_health, cosine
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     ready_models = {"llm-one", "embed-one"}
+    last_chat_body: dict | None = None
 
     def log_message(self, *args):  # keep pytest output quiet
         pass
@@ -41,6 +42,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         if self.path == "/v3/chat/completions":
+            Handler.last_chat_body = body
             model = body.get("model")
             if model == "broken":
                 self._json(500, {"error": {"message": "Model not loaded"}})
@@ -196,6 +198,26 @@ class TestChat:
     def test_connection_error(self):
         with pytest.raises(ApiError):
             chat_completion(_dead_url(), "llm-one", [{"role": "user", "content": "hi"}], timeout=(0.5, 0.5))
+
+    def test_speculative_decoding_extra_body(self, server_url):
+        Handler.last_chat_body = None
+        result = chat_completion(
+            server_url, "llm-one", [{"role": "user", "content": "hi"}], stream=False,
+            extra_body={"num_assistant_tokens": 7, "branching_factor": 4, "tree_depth": 2,
+                        "stream": False, "model": "must-not-override", "messages": "x"},
+        )
+        assert result.text == "plain answer"
+        body = Handler.last_chat_body
+        assert body is not None
+        assert body["num_assistant_tokens"] == 7 and body["branching_factor"] == 4 and body["tree_depth"] == 2
+        assert body["model"] == "llm-one" and body["stream"] is False
+        assert body["messages"] == [{"role": "user", "content": "hi"}]
+
+    def test_without_extra_body_keeps_payload_clean(self, server_url):
+        Handler.last_chat_body = None
+        chat_completion(server_url, "llm-one", [{"role": "user", "content": "hi"}], stream=False)
+        body = Handler.last_chat_body
+        assert "num_assistant_tokens" not in body and "branching_factor" not in body
 
 
 class TestEmbeddings:

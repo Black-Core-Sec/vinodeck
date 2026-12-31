@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import APP_ID
+from .model_options import compact_model_options, normalize_model_options
 
 DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
 DEFAULT_PORT = 8000
@@ -112,7 +113,11 @@ class Settings:
             mode = str(item.get("mode", DEFAULT_ROW_MODE)).upper()
             if mode not in ACCELERATORS:
                 mode = DEFAULT_ROW_MODE
-            rows.append({"path": path, "mode": mode})
+            row: dict = {"path": path, "mode": mode}
+            options = compact_model_options(item.get("options"))
+            if options:
+                row["options"] = options
+            rows.append(row)
             seen.add(path)
         self.rows = rows
 
@@ -149,12 +154,30 @@ class Settings:
         os.replace(tmp_path, target)
 
     # --- convenience helpers -------------------------------------------------
-    def add_row(self, path: str, mode: str = DEFAULT_ROW_MODE) -> bool:
+    def add_row(self, path: str, mode: str = DEFAULT_ROW_MODE, options: dict | None = None) -> bool:
         path = path.strip("/")
         if not path or any(row["path"] == path for row in self.rows):
             return False
-        self.rows.append({"path": path, "mode": mode if mode in ACCELERATORS else DEFAULT_ROW_MODE})
+        row = {"path": path, "mode": mode if mode in ACCELERATORS else DEFAULT_ROW_MODE}
+        compact = compact_model_options(options)
+        if compact:
+            row["options"] = compact
+        self.rows.append(row)
         return True
+
+    def set_row_options(self, path: str, options: dict) -> None:
+        for row in self.rows:
+            if row["path"] == path:
+                compact = compact_model_options(options)
+                if compact:
+                    row["options"] = compact
+                else:
+                    row.pop("options", None)
+                return
+
+    def row_options(self, path: str) -> dict:
+        row = next((r for r in self.rows if r["path"] == path), None)
+        return normalize_model_options(row.get("options") if row else None)
 
     def remove_row(self, path: str) -> None:
         self.rows = [row for row in self.rows if row["path"] != path]

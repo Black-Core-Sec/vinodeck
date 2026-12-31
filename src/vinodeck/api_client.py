@@ -137,8 +137,13 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
                     on_reasoning: Callable[[str], None] | None = None,
                     on_response: Callable[[requests.Response], None] | None = None,
                     cancel_event: threading.Event | None = None,
-                    timeout: tuple[float, float] = (5.0, 900.0), api_key: str = "") -> ChatResult:
-    """Send a chat completion. Streams deltas through callbacks; raises ApiError on HTTP/transport errors."""
+                    timeout: tuple[float, float] = (5.0, 900.0), api_key: str = "",
+                    extra_body: dict | None = None) -> ChatResult:
+    """Send a chat completion. Streams deltas through callbacks; raises ApiError on HTTP/transport errors.
+
+    extra_body lets callers pass OpenVINO GenAI request options such as ``num_assistant_tokens``
+    (speculative decoding) or ``branching_factor`` / ``tree_depth`` (EAGLE3 tree drafting).
+    """
     url = base_url.rstrip("/") + "/v3/chat/completions"
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -150,6 +155,8 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
         "temperature": float(temperature),
         "stream": bool(stream),
     }
+    if extra_body:
+        payload.update({k: v for k, v in extra_body.items() if k not in ("model", "messages", "stream")})
     result = ChatResult()
     started = time.monotonic()
     try:

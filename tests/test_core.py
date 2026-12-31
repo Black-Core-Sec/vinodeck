@@ -10,9 +10,12 @@ import pytest
 from vinodeck import config
 from vinodeck.config import Settings
 from vinodeck.deployment import (DeploymentError, DeploymentInfo, build_deployment, graph_with_device,
-                                  load_manifest, patch_subconfig, save_manifest)
+                                  llm_fields_from_options, load_manifest, patch_llm_options, patch_subconfig,
+                                  save_manifest)
 from vinodeck.hardware import (HardwareInfo, AcceleratorStatus, device_groups_for, evaluate_accelerator,
                                 fit_assessment, mode_choices, read_pci_devices)
+from vinodeck.model_options import (DEFAULT_MODEL_OPTIONS, compact_model_options, normalize_model_options,
+                                     options_summary, row_options)
 from vinodeck.models import (classify_graph, deployment_names, detect_category, detect_quant, is_within,
                               quant_title, remove_model_dir, scan_models, served_name_for)
 from vinodeck.runtime import (ContainerRuntime, RuntimeStatus, friendly_docker_error, is_noise_line,
@@ -389,6 +392,60 @@ node {
 '''
 
 
+class TestModelOptions:
+    def test_defaults_and_normalize(self):
+        opts = normalize_model_options(None)
+        assert opts == DEFAULT_MODEL_OPTIONS
+        assert compact_model_options(None) == {}
+        assert compact_model_options({"spec_mode": "mtp", "prefix_caching": True}) == {"spec_mode": "mtp"}
+
+        dirty = normalize_model_options({
+            "spec_mode": "MTP", "draft_path": "/x/y/", "draft_device": "gpu", "kv_cache_precision": "U8",
+            "prefix_caching": "no", "dynamic_split_fuse": 0, "max_num_seqs": 99999, "max_num_batched_tokens": -5,
+            "cache_size": "12", "reasoning_parser": " Qwen3 ", "tool_parser": "hermes3",
+            "tool_guided_generation": 1, "offload_moe_ratio": "75%", "pipeline_type": "lm_cb",
+        })
+        assert dirty["spec_mode"] == "mtp"
+        assert dirty["draft_path"] == ""            # MTP has no separate draft folder
+        assert dirty["draft_device"] == "GPU"
+        assert dirty["kv_cache_precision"] == "u8"
+        assert dirty["prefix_caching"] is False and dirty["dynamic_split_fuse"] is False
+        assert dirty["max_num_seqs"] == 4096 and dirty["max_num_batched_tokens"] == 0 and dirty["cache_size"] == 12
+        assert dirty["reasoning_parser"] == "qwen3" and dirty["tool_parser"] == "hermes3"
+        assert dirty["tool_guided_generation"] is True and dirty["offload_moe_ratio"] == "75"
+        assert dirty["pipeline_type"] == "LM_CB"
+
+        off = normalize_model_options({"spec_mode": "draft", "draft_path": "d", "draft_device": "CPU"})
+        assert off["spec_mode"] == "draft" and off["draft_path"] == "d" and off["draft_device"] == "CPU"
+        cleared = normalize_model_options({"spec_mode": "off", "draft_path": "d", "draft_device": "CPU",
+                                           "kv_cache_precision": "fp16", "pipeline_type": "bogus",
+                                           "offload_moe_ratio": "101"})
+        assert cleared["spec_mode"] == "off" and cleared["draft_path"] == "" and cleared["draft_device"] == ""
+        assert cleared["kv_cache_precision"] == "" and cleared["pipeline_type"] == ""
+        assert cleared["offload_moe_ratio"] == ""
+
+    def test_summary_and_settings_roundtrip(self, tmp_path):
+        opts = {"spec_mode": "draft", "draft_path": "OpenVINO/dflash-ov", "kv_cache_precision": "u8",
+                "prefix_caching": False, "tool_guided_generation": True, "offload_moe_ratio": "40",
+                "reasoning_parser": "qwen3", "tool_parser": "hermes3", "cache_size": 8, "max_num_seqs": 32}
+        summary = options_summary(opts)
+        for piece in ("Draft: dflash-ov", "KV u8", "no prefix cache", "guided tools", "MoE offload 40%",
+                      "reasoning: qwen3", "tools: hermes3", "KV cache 8 GB", "seqs 32"):
+            assert piece in summary
+        assert options_summary(None) == ""
+
+        s = Settings(port=18123, rows=[{"path": "OpenVINO/llm", "mode": "GPU", "options": opts}])
+        assert s.row_options("OpenVINO/llm")["spec_mode"] == "draft"
+        s.save()
+        loaded = Settings.load()
+        assert loaded.row_options("OpenVINO/llm") == normalize_model_options(opts)
+        loaded.set_row_options("OpenVINO/llm", {})
+        assert "options" not in loaded.rows[0]
+        assert loaded.add_row("OpenVINO/other", "CPU", {"spec_mode": "mtp"}) is True
+        assert loaded.rows[-1]["options"] == {"spec_mode": "mtp"}
+        assert row_options(loaded.rows[-1])["spec_mode"] == "mtp"
+
+
 class TestGraphPatching:
     def test_replaces_existing_device(self):
         patched, blocks = graph_with_device(GRAPH_WITH_DEVICE, "GPU")
@@ -434,6 +491,61 @@ class TestGraphPatching:
         assert cfg["target_device"] == "GPU"
         assert cfg["base_path"] == "/models/OpenVINO/demo/sub/dir"
         assert json.loads(text) == out
+
+    def test_patch_llm_options_replaces_and_inserts(self):
+        graph = GRAPH_WITH_DEVICE.replace("max_num_seqs: 256,", "max_num_seqs: 256,")
+        patched, blocks = patch_llm_options(
+            graph,
+            {"max_num_seqs": 48, "enable_prefix_caching": False, "reasoning_parser": "qwen3",
+             "tool_parser": "hermes3", "enable_tool_guided_generation": True, "pipeline_type": "LM_CB",
+             "offload_moe_ratio": "25", "draft_models_path": "/models/OpenVINO/llm",
+             "draft_device": "GPU"},
+            {"KV_CACHE_PRECISION": "u8"},
+        )
+        assert blocks == 1
+        assert "max_num_seqs: 48," in patched and "max_num_seqs: 256" not in patched
+        assert "enable_prefix_caching: false," in patched
+        assert 'reasoning_parser: "qwen3",' in patched
+        assert 'tool_parser: "hermes3",' in patched
+        assert "enable_tool_guided_generation: true," in patched
+        assert "pipeline_type: LM_CB," in patched
+        assert 'offload_moe_ratio: "25",' in patched
+        assert 'draft_models_path: "/models/OpenVINO/llm",' in patched
+        assert 'draft_device: "GPU",' in patched
+        assert "plugin_config: '{\"KV_CACHE_PRECISION\":\"u8\"}'," in patched
+        # device patch from the earlier step is intact
+        assert 'device: "GPU"' in patched
+
+    def test_patch_llm_options_merges_existing_plugin_config(self):
+        patched, blocks = patch_llm_options(GRAPH_NO_DEVICE, {"cache_size": 6}, {"KV_CACHE_PRECISION": "u4"})
+        assert blocks == 1
+        assert "cache_size: 6," in patched
+        assert "plugin_config: '{\"NUM_STREAMS\":\"1\",\"KV_CACHE_PRECISION\":\"u4\"}'," in patched
+        assert "plugin_config: '{\"NUM_STREAMS\":\"1\"}'," not in patched
+
+    def test_patch_llm_options_ignores_other_calculators(self):
+        patched, blocks = patch_llm_options(GRAPH_EMBED_NO_DEVICE, {"cache_size": 6}, {"KV_CACHE_PRECISION": "u8"})
+        assert blocks == 0 and patched == GRAPH_EMBED_NO_DEVICE
+
+    def test_llm_fields_from_options(self):
+        fields, plugins = llm_fields_from_options(normalize_model_options({
+            "spec_mode": "draft", "draft_path": "OpenVINO/dflash-ov", "draft_device": "NPU",
+            "kv_cache_precision": "u8", "dynamic_split_fuse": False, "max_num_seqs": 16,
+            "max_num_batched_tokens": 512, "cache_size": 4, "reasoning_parser": "none",
+            "tool_parser": "mistral", "tool_guided_generation": True, "offload_moe_ratio": "50",
+            "pipeline_type": "VLM_CB",
+        }), "OpenVINO/llm")
+        assert fields["draft_models_path"] == "/models/OpenVINO/dflash-ov"
+        assert fields["draft_device"] == "NPU"
+        assert fields["dynamic_split_fuse"] is False and fields["max_num_seqs"] == 16
+        assert fields["max_num_batched_tokens"] == 512 and fields["cache_size"] == 4
+        assert fields["reasoning_parser"] == "none" and fields["tool_parser"] == "mistral"
+        assert fields["pipeline_type"] == "VLM_CB" and fields["offload_moe_ratio"] == "50"
+        assert fields["enable_tool_guided_generation"] is True
+        assert plugins == {"KV_CACHE_PRECISION": "u8"}
+        mtp_fields, mtp_plugins = llm_fields_from_options(
+            normalize_model_options({"spec_mode": "mtp"}), "OpenVINO/Qwen3.8-27B-int4-ov")
+        assert mtp_fields == {"draft_models_path": "/models/OpenVINO/Qwen3.8-27B-int4-ov"} and mtp_plugins == {}
 
 
 class FakeRuntime:
@@ -572,6 +684,111 @@ class TestBuildDeployment:
                                  {"path": "b/Model-int8-ov", "mode": "CPU"}], models, deploy, FakeRuntime(), "img")
         assert len({e.name for e in info.entries}) == 2
         assert {e.name for e in info.entries} == {"Model-int4", "Model-int8"}
+
+    def test_graph_model_with_mtp_and_openvino_options(self, tmp_path):
+        models = tmp_path / "models"
+        folder = self._make_graph_model(models, "OpenVINO/Qwen3.8-27B-int4-ov")
+        (folder / "openvino_mtp_model.xml").write_text("<net/>")
+        deploy = tmp_path / "deploy"
+        options = {"spec_mode": "mtp", "kv_cache_precision": "u8", "prefix_caching": False,
+                   "reasoning_parser": "qwen3", "tool_parser": "hermes3", "tool_guided_generation": True,
+                   "max_num_seqs": 64, "cache_size": 8, "pipeline_type": "LM_CB"}
+        info = build_deployment([{"path": "OpenVINO/Qwen3.8-27B-int4-ov", "mode": "GPU", "options": options}],
+                                models, deploy, FakeRuntime(), "img")
+        entry = info.entries[0]
+        assert entry.options == compact_model_options(options)
+        graph = (deploy / "graph-0.pbtxt").read_text()
+        assert 'draft_models_path: "/models/OpenVINO/Qwen3.8-27B-int4-ov",' in graph
+        assert "enable_prefix_caching: false," in graph
+        assert "max_num_seqs: 64," in graph and "cache_size: 8," in graph
+        assert "pipeline_type: LM_CB," in graph
+        assert 'reasoning_parser: "qwen3",' in graph and 'tool_parser: "hermes3",' in graph
+        assert "enable_tool_guided_generation: true," in graph
+        assert "plugin_config: '{\"NUM_STREAMS\":\"1\",\"KV_CACHE_PRECISION\":\"u8\"}'," in graph
+        manifest = load_manifest(deploy)
+        assert manifest is not None and manifest.entries[0].options == entry.options
+
+    def test_configured_pipeline_with_dflash_draft_options(self, tmp_path):
+        models = tmp_path / "models"
+        folder = models / "OpenVINO" / "gemma-4-31B-it-int4-ov"
+        folder.mkdir(parents=True)
+        (folder / "openvino_model.xml").write_text("<net/>")
+        (folder / "openvino_model.bin").write_bytes(b"1")
+        (folder / "config.json").write_text("{}")
+        draft = models / "OpenVINO" / "gemma-4-dflash-int4-ov"
+        draft.mkdir(parents=True)
+        (draft / "openvino_model.xml").write_text("<net/>")
+        (draft / "openvino_model.bin").write_bytes(b"1")
+        deploy = tmp_path / "deploy"
+
+        import subprocess as subprocess_mod
+
+        def fake_run(cmd, **kwargs):
+            if "--configure" in cmd:
+                idx = cmd[cmd.index("--model_path") + 1].rsplit("/", 1)[-1]
+                (deploy / idx / "graph.pbtxt").write_text(GRAPH_NO_DEVICE, encoding="utf-8")
+            return subprocess_mod.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+        rt = FakeRuntime()
+        import vinodeck.deployment as deployment_mod
+        options = {"spec_mode": "draft", "draft_path": "OpenVINO/gemma-4-dflash-int4-ov",
+                   "draft_device": "GPU", "kv_cache_precision": "u8"}
+        with patch.object(deployment_mod.subprocess, "run", side_effect=fake_run):
+            info = build_deployment([{"path": "OpenVINO/gemma-4-31B-it-int4-ov", "mode": "GPU",
+                                      "options": options}], models, deploy, rt, "img")
+        graph = (deploy / "0" / "graph.pbtxt").read_text()
+        assert 'draft_models_path: "/models/OpenVINO/gemma-4-dflash-int4-ov",' in graph
+        assert 'draft_device: "GPU",' in graph
+        assert "plugin_config: '{\"NUM_STREAMS\":\"1\",\"KV_CACHE_PRECISION\":\"u8\"}'," in graph
+        assert info.entries[0].options["draft_path"] == "OpenVINO/gemma-4-dflash-int4-ov"
+
+    def test_option_validation_errors(self, tmp_path):
+        models = tmp_path / "models"
+        folder = self._make_graph_model(models, "OpenVINO/llm")
+        deploy = tmp_path / "deploy"
+        with pytest.raises(DeploymentError, match="openvino_mtp_model.xml"):
+            build_deployment([{"path": "OpenVINO/llm", "mode": "CPU", "options": {"spec_mode": "mtp"}}],
+                             models, deploy, FakeRuntime(), "img")
+        with pytest.raises(DeploymentError, match="Choose a draft model folder"):
+            build_deployment([{"path": "OpenVINO/llm", "mode": "CPU", "options": {"spec_mode": "draft"}}],
+                             models, deploy, FakeRuntime(), "img")
+        with pytest.raises(DeploymentError, match="separate folder"):
+            build_deployment([{"path": "OpenVINO/llm", "mode": "CPU",
+                               "options": {"spec_mode": "draft", "draft_path": "OpenVINO/llm"}}],
+                             models, deploy, FakeRuntime(), "img")
+        with pytest.raises(DeploymentError, match="Draft model folder not found"):
+            build_deployment([{"path": "OpenVINO/llm", "mode": "CPU",
+                               "options": {"spec_mode": "draft", "draft_path": "OpenVINO/missing"}}],
+                             models, deploy, FakeRuntime(), "img")
+        empty_draft = models / "OpenVINO" / "empty-draft"
+        empty_draft.mkdir(parents=True)
+        with pytest.raises(DeploymentError, match="openvino_model.xml"):
+            build_deployment([{"path": "OpenVINO/llm", "mode": "CPU",
+                               "options": {"spec_mode": "draft", "draft_path": "OpenVINO/empty-draft"}}],
+                             models, deploy, FakeRuntime(), "img")
+        # options on a raw IR model are rejected
+        ir = models / "org" / "encoder"
+        ir.mkdir(parents=True)
+        (ir / "m.xml").write_text("<net/>")
+        (ir / "m.bin").write_bytes(b"0")
+        with pytest.raises(DeploymentError, match="raw IR"):
+            build_deployment([{"path": "org/encoder", "mode": "CPU", "options": {"cache_size": 4}}],
+                             models, deploy, FakeRuntime(), "img")
+        # options on a non-LLM graph are rejected too
+        embed = models / "org" / "embed"
+        embed.mkdir(parents=True)
+        (embed / "graph.pbtxt").write_text(GRAPH_EMBED_NO_DEVICE)
+        with pytest.raises(DeploymentError, match="no LLM calculator"):
+            build_deployment([{"path": "org/embed", "mode": "CPU", "options": {"cache_size": 4}}],
+                             models, deploy, FakeRuntime(), "img")
+        # a folder with openvino_mtp_model.xml is accepted as a draft folder
+        mtp_draft = models / "OpenVINO" / "mtp-draft"
+        mtp_draft.mkdir(parents=True)
+        (mtp_draft / "openvino_mtp_model.xml").write_text("<net/>")
+        info = build_deployment([{"path": "OpenVINO/llm", "mode": "CPU",
+                                  "options": {"spec_mode": "draft", "draft_path": "OpenVINO/mtp-draft"}}],
+                                models, deploy, FakeRuntime(), "img")
+        assert info.entries[0].options["draft_path"] == "OpenVINO/mtp-draft"
 
     def test_manifest_roundtrip(self, tmp_path):
         info = DeploymentInfo(entries=[], models_dir="/m", deploy_dir=str(tmp_path / "d"))

@@ -7,6 +7,38 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
+### Added
+
+- **Спекулятивное декодирование и расширенные возможности OpenVINO.** На странице «Сервер» у каждой LLM/VLM-модели
+  появилась кнопка **«Параметры OpenVINO»** (иконка ползунков). В диалоге настраиваются:
+  - **MTP (Multi-Token Prediction)** — для моделей со встроенной головой `openvino_mtp_model.xml`; OVMS запускает
+    её автоматически без отдельной черновой модели;
+  - **черновая модель** — для **DFlash**, **EAGLE3**, **DSpark** и **Fast Draft**: выбирается папка из локальной
+    библиотеки (стратегия определяется OVMS по файлам, отдельного переключателя не нужно), при необходимости —
+    отдельное устройство для черновой модели;
+  - точность KV-кэша (`u8` / `u4`), кэширование префиксов, `dynamic_split_fuse`, ограничения
+    `max_num_seqs` / `max_num_batched_tokens`, размер KV-кэша в ГБ;
+  - парсеры рассуждений (`qwen3`, `gemma4`, `gptoss`, `onyx`, `minicpm5`, `lfm2`, `devstral`) и инструментов
+    (`llama3`, `hermes3`, `phi4`, `mistral`, `qwen3coder` и др.), управляемая генерация вызовов инструментов;
+  - выгрузка экспертов MoE на диск (`offload_moe_ratio`, 0–100 %) и явный тип пайплайна
+    (`LM`, `LM_CB`, `VLM`, `VLM_CB`, `OMNI`).
+
+  Параметры проверяются до запуска (наличие `openvino_mtp_model.xml`, отдельной папки черновой модели с
+  `openvino_model.xml` внутри библиотеки), сохраняются в `state.json` и манифесте развёртывания, попадают в
+  `LLMCalculatorOptions` графа (как для готовых графов, так и для графов, созданных через `ovms --configure`),
+  отображаются краткой сводкой в строке модели и учитываются в индикаторе «изменения не применены».
+- **Песочница: параметры спекулятивного декодирования в запросе.** Поле «Черновые токены» (`num_assistant_tokens`,
+  0 — значение OVMS по умолчанию) и переключатель древовидной генерации EAGLE3 (`branching_factor` и `tree_depth`)
+  передаются в теле запроса `/v3/chat/completions`; для развёрнутой модели показывается, с MTP или черновой моделью
+  она запущена.
+- **API-клиент.** `chat_completion(..., extra_body=...)` позволяет передавать дополнительные параметры запроса
+  OpenVINO GenAI, не перезаписывая `model`, `messages` и `stream`.
+- **Локализация и тесты.** Русский каталог пополнен (578 строк), добавлены тесты нормализации параметров, патчинга
+  `LLMCalculatorOptions`, валидации MTP/DFlash, диалога параметров, сводки в строке сервера, `extra_body` и
+  параметров песочницы — всего 150 тестов.
+
 ## [1.0.3] - 2026-12-31
 
 ### Fixed
@@ -62,7 +94,8 @@
 - **Качество.** Набор pytest-тестов (backend, каталог HF, API-клиент, локализация, offscreen-GUI, брендинг и
   версионирование), CI и workflow релиза GitHub Actions, скрипт `tools/bump_version.py`.
 
-[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/Black-Core-Sec/vinodeck/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.1.0
 [1.0.3]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.3
 [1.0.2]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.2
 [1.0.1]: https://github.com/Black-Core-Sec/vinodeck/releases/tag/v1.0.1

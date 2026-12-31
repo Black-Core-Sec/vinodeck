@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .i18n import tr
+from .model_options import (MTP_HEAD_FILE, compact_model_options, normalize_model_options, row_options)
 from .models import (CATEGORIES, classify_graph, deployment_names, detect_category, is_within, scan_models,
                      task_for_category)
 from .util import command_preview
@@ -43,6 +44,7 @@ class DeploymentEntry:
     device: str
     category: str
     source_kind: str  # graph | configured | ir
+    options: dict = field(default_factory=dict)
 
     @property
     def task(self) -> str | None:
@@ -168,6 +170,196 @@ def patch_subconfig(raw: dict | str, device: str, container_base: str) -> tuple[
     return data, json.dumps(data, indent=2)
 
 
+def _format_llm_value(field: str, value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if field == "pipeline_type":
+        return str(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _unquote_graph_string(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        body = raw[1:-1]
+        if raw[0] == '"':
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return body
+        return body.replace("\\'", "'").replace('\\"', '"')
+    return raw
+
+
+def patch_llm_options(graph: str, fields: dict | None = None,
+                      plugin_config: dict | None = None) -> tuple[str, int]:
+    """Set top-level fields inside every mediapipe.LLMCalculatorOptions block.
+
+    fields: {field_name: value} — strings become quoted protobuf strings (except pipeline_type,
+    which is an enum), bools/ints stay bare. plugin_config is merged with the existing JSON
+    plugin config (KV_CACHE_PRECISION and friends). Missing fields are inserted before the
+    closing brace. Returns (patched_graph, number_of_llm_blocks).
+    """
+    fields = dict(fields or {})
+    matches = [m for m in _TOKEN_RE.finditer(graph) if not m.group(0).startswith("#")]
+    tokens = [(m.start(), m.end(), m.group(0)) for m in matches]
+    words = [t[2] for t in tokens]
+    blocks = list(_option_blocks(tokens, words))
+    llm_blocks = [(option_name, open_idx) for option_name, _field, open_idx in blocks
+                  if option_name == "mediapipe.LLMCalculatorOptions" and open_idx < len(tokens)]
+    edits: list[tuple[int, int, str]] = []
+    for _option_name, open_idx in llm_blocks:
+        # find the matching closing brace of this options block
+        depth = 1
+        closer_idx = open_idx + 1
+        while closer_idx < len(tokens) and depth:
+            word = words[closer_idx]
+            if word in ("{", "<"):
+                depth += 1
+            elif word in ("}", ">"):
+                depth -= 1
+            if depth == 0:
+                break
+            closer_idx += 1
+        if closer_idx >= len(tokens):
+            continue
+        found: dict[str, tuple[int, int, str, int]] = {}
+        j = open_idx + 1
+        nested = 1
+        while j < closer_idx:
+            word = words[j]
+            if word in ("{", "<"):
+                nested += 1
+                j += 1
+                continue
+            if word in ("}", ">"):
+                nested -= 1
+                j += 1
+                continue
+            if nested == 1 and j + 1 < closer_idx and words[j + 1] == ":":
+                value_idx = j + 2
+                if value_idx < closer_idx and words[value_idx] in ("{", "<"):
+                    inner = 1
+                    k = value_idx + 1
+                    while k < closer_idx and inner:
+                        if words[k] in ("{", "<"):
+                            inner += 1
+                        elif words[k] in ("}", ">"):
+                            inner -= 1
+                        k += 1
+                    end_idx = max(value_idx, k - 1)
+                    found[word] = (tokens[value_idx][0], tokens[end_idx][1], tokens[value_idx][2], value_idx)
+                    j = end_idx + 1
+                elif value_idx < closer_idx:
+                    # Bare values such as numbers are split into single-character tokens by _TOKEN_RE,
+                    # so consume everything up to the comma / closing brace / next "field:".
+                    end_idx = value_idx
+                    while end_idx + 1 < closer_idx:
+                        nxt = words[end_idx + 1]
+                        if nxt in (",", "}", ">", ";"):
+                            break
+                        if end_idx + 2 < closer_idx and words[end_idx + 2] == ":" and nxt not in ("-", "+"):
+                            break
+                        end_idx += 1
+                    start, stop = tokens[value_idx][0], tokens[end_idx][1]
+                    found[word] = (start, stop, graph[start:stop], value_idx)
+                    j = end_idx + 1
+                continue
+            j += 1
+        inserted: list[str] = []
+        for name, value in fields.items():
+            formatted = _format_llm_value(name, value)
+            if name in found:
+                start, end, _raw, _idx = found[name]
+                edits.append((start, end, formatted))
+            else:
+                inserted.append(f"\n            {name}: {formatted},")
+        if plugin_config:
+            existing: dict = {}
+            if "plugin_config" in found:
+                start, end, raw, _idx = found["plugin_config"]
+                text = _unquote_graph_string(raw)
+                try:
+                    parsed = json.loads(text) if text.strip() else {}
+                    if isinstance(parsed, dict):
+                        existing = parsed
+                except ValueError:
+                    existing = {}
+                existing.update(plugin_config)
+                merged = "'" + json.dumps(existing, separators=(",", ":"), ensure_ascii=False) + "'"
+                edits.append((start, end, merged))
+            else:
+                merged = "'" + json.dumps(dict(plugin_config), separators=(",", ":"), ensure_ascii=False) + "'"
+                inserted.append(f"\n            plugin_config: {merged},")
+        if inserted:
+            pos = tokens[closer_idx][0]
+            edits.append((pos, pos, "".join(inserted)))
+    result = graph
+    for start, end, replacement in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        result = result[:start] + replacement + result[end:]
+    return result, len(llm_blocks)
+
+
+def llm_fields_from_options(options: dict, rel_path: str) -> tuple[dict, dict]:
+    """Translate per-model options into LLMCalculatorOptions fields and plugin_config updates."""
+    compact = compact_model_options(options)
+    fields: dict = {}
+    plugins: dict = {}
+    if "prefix_caching" in compact:
+        fields["enable_prefix_caching"] = bool(compact["prefix_caching"])
+    if "dynamic_split_fuse" in compact:
+        fields["dynamic_split_fuse"] = bool(compact["dynamic_split_fuse"])
+    if "max_num_seqs" in compact:
+        fields["max_num_seqs"] = int(compact["max_num_seqs"])
+    if "max_num_batched_tokens" in compact:
+        fields["max_num_batched_tokens"] = int(compact["max_num_batched_tokens"])
+    if "cache_size" in compact:
+        fields["cache_size"] = int(compact["cache_size"])
+    if "reasoning_parser" in compact:
+        fields["reasoning_parser"] = compact["reasoning_parser"]
+    if "tool_parser" in compact:
+        fields["tool_parser"] = compact["tool_parser"]
+    if "tool_guided_generation" in compact:
+        fields["enable_tool_guided_generation"] = bool(compact["tool_guided_generation"])
+    if "offload_moe_ratio" in compact:
+        fields["offload_moe_ratio"] = str(compact["offload_moe_ratio"])
+    if "pipeline_type" in compact:
+        fields["pipeline_type"] = compact["pipeline_type"]
+    if "kv_cache_precision" in compact:
+        plugins["KV_CACHE_PRECISION"] = compact["kv_cache_precision"]
+    if options["spec_mode"] == "mtp":
+        fields["draft_models_path"] = f"/models/{rel_path}"
+        if options["draft_device"]:
+            fields["draft_device"] = options["draft_device"]
+    elif options["spec_mode"] == "draft":
+        fields["draft_models_path"] = f"/models/{options['draft_path']}"
+        if options["draft_device"]:
+            fields["draft_device"] = options["draft_device"]
+    return fields, plugins
+
+
+def validate_model_options(options: dict, base: Path, rel_path: str) -> None:
+    """Raise DeploymentError when speculative decoding options cannot work for this model."""
+    mode = options["spec_mode"]
+    if mode == "mtp":
+        if not (base / rel_path / MTP_HEAD_FILE).is_file():
+            raise DeploymentError(tr("MTP is not available for {model}: openvino_mtp_model.xml was not found "
+                                     "in its folder.").format(model=rel_path))
+    elif mode == "draft":
+        draft = options["draft_path"]
+        if not draft:
+            raise DeploymentError(tr("Choose a draft model folder for {model}.").format(model=rel_path))
+        if draft == rel_path:
+            raise DeploymentError(tr("The draft model must be a separate folder from {model}. Use MTP for a "
+                                     "built-in prediction head.").format(model=rel_path))
+        folder = base / draft
+        if not is_within(base, folder) or not folder.is_dir():
+            raise DeploymentError(tr("Draft model folder not found: {path}").format(path=draft))
+        if not ((folder / "openvino_model.xml").is_file() or (folder / MTP_HEAD_FILE).is_file()):
+            raise DeploymentError(tr("The draft model folder {path} has no openvino_model.xml.").format(path=draft))
+
+
 def _relax_permissions(path: Path) -> None:
     """Make deployment artefacts readable by the container user without following symlinks."""
     try:
@@ -236,7 +428,10 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
         mode = str(row.get("mode", "CPU")).upper()
         if mode not in MODE_TO_DEVICE:
             mode = "CPU"
-        valid_rows.append({"path": rel, "mode": mode})
+        options = row_options(row)
+        validate_model_options(options, base, rel)
+        valid_rows.append({"path": rel, "mode": mode, "options": options,
+                           "compact": compact_model_options(options)})
     if not valid_rows:
         raise DeploymentError(tr("Select at least one model to serve."))
 
@@ -270,6 +465,13 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
             if blocks == 0:
                 log(tr("No device selector found in the graph of {model}; OVMS will use its default device.")
                     .format(model=rel), "warn")
+            compact = row["compact"]
+            if compact:
+                fields, plugins = llm_fields_from_options(row["options"], rel)
+                patched, llm_blocks = patch_llm_options(patched, fields, plugins)
+                if llm_blocks == 0:
+                    raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
+                                             "graphs, but {model} has no LLM calculator.").format(model=rel))
             out_graph = f"graph-{index}.pbtxt"
             (target / out_graph).write_text(patched, encoding="utf-8")
             cfg["graph_path"] = f"/deployment/{out_graph}"
@@ -316,12 +518,25 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
                 raise DeploymentError(tr("Could not configure {model} for {device}.").format(model=rel, device=device))
             generated = view / "graph.pbtxt"
             graph_text = generated.read_text(encoding="utf-8", errors="replace") if generated.is_file() else ""
+            if row["compact"] and graph_text:
+                fields, plugins = llm_fields_from_options(row["options"], rel)
+                graph_text, llm_blocks = patch_llm_options(graph_text, fields, plugins)
+                if llm_blocks == 0:
+                    raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
+                                             "graphs, but {model} has no LLM calculator.").format(model=rel))
+                generated.write_text(graph_text, encoding="utf-8")
+            elif row["compact"]:
+                raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
+                                         "graphs, but {model} has no graph.").format(model=rel))
             category = classify_graph(graph_text, rel)
             cfg["base_path"] = f"/deployment/{index}"
             if generated.is_file():
                 cfg["graph_path"] = f"/deployment/{index}/graph.pbtxt"
         elif xmls:
             source_kind = "ir"
+            if row["compact"]:
+                raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
+                                         "models, but {model} is a raw IR model.").format(model=rel))
             cfg["target_device"] = device
             if len(xmls) == 1:
                 cfg["base_path"] = f"{container_base}/{xmls[0].name}"
@@ -330,7 +545,7 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
             raise DeploymentError(tr("{model} has no OVMS graph and no OpenVINO IR files (.xml/.bin).")
                                   .format(model=rel))
         entries.append(DeploymentEntry(path=rel, name=name, mode=mode, device=device, category=category,
-                                       source_kind=source_kind))
+                                       source_kind=source_kind, options=row["compact"]))
         configs.append({"config": cfg})
 
     (target / "config.json").write_text(json.dumps({"model_config_list": configs}, indent=2), encoding="utf-8")

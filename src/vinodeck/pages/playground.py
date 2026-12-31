@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, Q
 
 from ..api_client import chat_completion, cosine_similarity, embed, vector_preview, ChatResult
 from ..i18n import tr
+from ..model_options import normalize_model_options
 from ..models import detect_category
 from ..server_state import ServerStatus
 from ..tasks import Task
@@ -205,8 +206,11 @@ class PlaygroundPage(BasePage):
 
         controls = QFrame()
         controls.setProperty("card", True)
-        ctl = QHBoxLayout(controls)
-        ctl.setContentsMargins(12, 10, 12, 10)
+        ctl_outer = QVBoxLayout(controls)
+        ctl_outer.setContentsMargins(12, 10, 12, 10)
+        ctl_outer.setSpacing(8)
+        ctl = QHBoxLayout()
+        ctl.setContentsMargins(0, 0, 0, 0)
         ctl.setSpacing(10)
         self.mode_seg = SegmentedControl([("chat", tr("Chat")), ("embed", tr("Embeddings"))], "chat")
         self.mode_seg.changed.connect(self._on_mode_changed)
@@ -250,6 +254,56 @@ class PlaygroundPage(BasePage):
 
         self.btn_clear = AppButton(tr("Clear"), "ghost", "trash", slot=self.clear_conversation, icon_size=14)
         ctl.addWidget(self.btn_clear)
+        ctl_outer.addLayout(ctl)
+
+        # speculative decoding request options (MTP / DFlash / EAGLE3)
+        self.spec_row = QWidget()
+        self.spec_row.setObjectName("transparent")
+        spec_layout = QHBoxLayout(self.spec_row)
+        spec_layout.setContentsMargins(0, 0, 0, 0)
+        spec_layout.setSpacing(6)
+        spec_layout.addWidget(make_label(tr("Speculative decoding"), "fieldLabel"))
+        spec_layout.addWidget(make_label(tr("Draft tokens"), "fieldLabel"))
+        self.assist_spin = QSpinBox()
+        self.assist_spin.setRange(0, 32)
+        self.assist_spin.setValue(0)
+        self.assist_spin.setSpecialValueText(tr("OVMS default"))
+        self.assist_spin.setFixedWidth(120)
+        self.assist_spin.setToolTip(tr("num_assistant_tokens: how many draft tokens MTP, DFlash or EAGLE3 propose "
+                                       "per step. 0 leaves the server default (5 when speculative decoding is active)."))
+        spec_layout.addWidget(self.assist_spin)
+        self.btn_tree = AppButton(tr("Tree drafting (EAGLE3)"), "toggle", "git-branch", checkable=True, icon_size=13)
+        self.btn_tree.setToolTip(tr("EAGLE3 tree drafting: expand several candidate branches per step and verify "
+                                    "them together."))
+        self.btn_tree.toggled.connect(lambda _checked=False: self._update_tree_controls())
+        spec_layout.addWidget(self.btn_tree)
+        self.tree_box = QWidget()
+        self.tree_box.setObjectName("transparent")
+        tree_layout = QHBoxLayout(self.tree_box)
+        tree_layout.setContentsMargins(0, 0, 0, 0)
+        tree_layout.setSpacing(4)
+        tree_layout.addWidget(make_label(tr("Branch"), "fieldLabel"))
+        self.branch_spin = QSpinBox()
+        self.branch_spin.setRange(2, 16)
+        self.branch_spin.setValue(4)
+        self.branch_spin.setFixedWidth(70)
+        self.branch_spin.setToolTip(tr("branching_factor: top-k expansions at each tree layer."))
+        tree_layout.addWidget(self.branch_spin)
+        tree_layout.addWidget(make_label(tr("Depth"), "fieldLabel"))
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(1, 8)
+        self.depth_spin.setValue(2)
+        self.depth_spin.setFixedWidth(70)
+        self.depth_spin.setToolTip(tr("tree_depth: number of draft head iterations."))
+        tree_layout.addWidget(self.depth_spin)
+        self.tree_box.setVisible(False)
+        spec_layout.addWidget(self.tree_box)
+        self.model_spec_label = make_label("", "faint")
+        self.model_spec_label.setStyleSheet("font-size: 11px;")
+        self.model_spec_label.hide()
+        spec_layout.addWidget(self.model_spec_label)
+        spec_layout.addStretch(1)
+        ctl_outer.addWidget(self.spec_row)
         ws_layout.addWidget(controls)
 
         # --- chat page -------------------------------------------------------
@@ -468,6 +522,7 @@ class PlaygroundPage(BasePage):
             combo.blockSignals(False)
         self._update_welcome()
         self._update_embed_controls()
+        self._update_spec_label()
 
     def _update_welcome(self) -> None:
         model = self.chat_model_combo.currentData()
@@ -482,6 +537,43 @@ class PlaygroundPage(BasePage):
 
     def _on_chat_model_changed(self) -> None:
         self._update_welcome()
+        self._update_spec_label()
+
+    def _update_spec_label(self) -> None:
+        model = self.chat_model_combo.currentData()
+        entry = None
+        if model and self._status and self._status.deployment:
+            entry = self._status.deployment.entry_for(model)
+        text = ""
+        if entry is not None:
+            options = normalize_model_options(entry.options)
+            if options["spec_mode"] == "mtp":
+                text = tr("Deployed with MTP")
+            elif options["spec_mode"] == "draft":
+                name = options["draft_path"].rsplit("/", 1)[-1] or "draft"
+                text = tr("Deployed with draft: {name}").format(name=name)
+        self.model_spec_label.setText(text)
+        self.model_spec_label.setVisible(bool(text))
+
+    def _update_tree_controls(self) -> None:
+        active = bool(self.btn_tree.isChecked())
+        self.btn_tree._refresh_icon()
+        self.tree_box.setVisible(active)
+        streaming = bool(self.chat_task and self.chat_task.isRunning())
+        self.branch_spin.setEnabled(active and not streaming)
+        self.depth_spin.setEnabled(active and not streaming)
+
+    def _build_extra_body(self) -> dict:
+        """OpenVINO GenAI speculative decoding parameters for the chat request."""
+        body: dict = {}
+        tokens = int(self.assist_spin.value())
+        if tokens > 0:
+            body["num_assistant_tokens"] = tokens
+        if self.btn_tree.isChecked():
+            body.setdefault("num_assistant_tokens", 5)
+            body["branching_factor"] = int(self.branch_spin.value())
+            body["tree_depth"] = int(self.depth_spin.value())
+        return body
 
     def _update_send_enabled(self) -> None:
         streaming = bool(self.chat_task and self.chat_task.isRunning())
@@ -493,6 +585,9 @@ class PlaygroundPage(BasePage):
         self.temp_spin.setEnabled(not streaming)
         self.tokens_spin.setEnabled(not streaming)
         self.chat_model_combo.setEnabled(not streaming)
+        self.assist_spin.setEnabled(not streaming)
+        self.btn_tree.setEnabled(not streaming)
+        self._update_tree_controls()
 
     def _update_embed_controls(self) -> None:
         busy = bool(self.embed_task and self.embed_task.isRunning())
@@ -512,6 +607,7 @@ class PlaygroundPage(BasePage):
         if mode == "embed":
             self.chat_page.hide()
             self.chat_params.hide()
+            self.spec_row.hide()
             self.chat_model_combo.hide()
             self.embed_model_combo.show()
             self.btn_clear.hide()
@@ -521,6 +617,7 @@ class PlaygroundPage(BasePage):
             self.embed_page.hide()
             self.chat_page.show()
             self.chat_params.show()
+            self.spec_row.show()
             self.chat_model_combo.show()
             self.embed_model_combo.hide()
             self.btn_clear.show()
@@ -575,6 +672,7 @@ class PlaygroundPage(BasePage):
         base = self._status.base_url
         temperature = float(self.temp_spin.value())
         max_tokens = int(self.tokens_spin.value())
+        extra_body = self._build_extra_body()
 
         def job(t: Task):
             def on_response(response):
@@ -584,7 +682,7 @@ class PlaygroundPage(BasePage):
                 base, model, history, max_tokens=max_tokens, temperature=temperature, stream=True,
                 on_delta=lambda d: self.chat_delta.emit(d),
                 on_reasoning=lambda r: self.chat_reasoning.emit(r),
-                on_response=on_response, cancel_event=t.cancel_event,
+                on_response=on_response, cancel_event=t.cancel_event, extra_body=extra_body,
             )
             return result
 
