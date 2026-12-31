@@ -68,7 +68,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests
    тег `vX.Y.Z`):
 
    ```bash
-   python tools/bump_version.py minor          # или patch / major / 1.2.0
+   python tools/bump_version.py minor          # или patch / major / 1.3.0
    git push --follow-tags origin main
    ```
 

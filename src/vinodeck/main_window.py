@@ -406,6 +406,8 @@ class MainWindow(QMainWindow):
             "delete-model": tr("Deleting model"),
             "chat": tr("Generating reply"),
             "embed": tr("Computing embeddings"),
+            "speed": tr("Measuring speed"),
+            "image": tr("Generating image"),
             "runtime-check": tr("Checking runtime"),
             "runtime-version": tr("Checking runtime"),
         }.get(title, title)

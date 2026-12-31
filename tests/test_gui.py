@@ -580,3 +580,198 @@ def test_playground_speculative_extra_body(window, qapp):
     _wait(qapp, 30)
     assert page.tree_box.isHidden() is True
     assert page._build_extra_body() == {}
+
+
+def test_catalog_marks_models_already_in_library(window, qapp, isolated_env):
+    """Models whose folder exists under models_dir are flagged in the catalog and its detail panel."""
+    import shutil
+    import time as _time
+
+    from vinodeck import hf_catalog
+    from vinodeck.hf_catalog import read_cached_catalog
+    from vinodeck.widgets import AppButton, Badge
+
+    models_dir = isolated_env / "models"
+    installed = models_dir / "OpenVINO" / "Qwen3-0.6B-int4-ov"
+    installed.mkdir(parents=True)
+    (installed / "graph.pbtxt").write_text("x", encoding="utf-8")
+    raw = [
+        {"id": "OpenVINO/Qwen3-0.6B-int4-ov", "author": "OpenVINO", "pipeline_tag": "text-generation",
+         "tags": ["openvino", "int4"], "downloads": 10, "likes": 1, "lastModified": "2026-01-01T00:00:00Z"},
+        {"id": "OpenVINO/other-model", "author": "OpenVINO", "pipeline_tag": "text-generation",
+         "tags": ["openvino"], "downloads": 5, "likes": 1, "lastModified": "2026-01-01T00:00:00Z"},
+    ]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    hf_catalog.save_detail("OpenVINO/Qwen3-0.6B-int4-ov", 455_000_000)
+    page = window.pages["catalog"]
+    window.show_page("catalog")
+    _wait(qapp, 150)
+    page.fetching = True
+    cached = read_cached_catalog("official")
+    page._set_catalog(cached[0], True, "now")
+    page._request_details = lambda repo_id: None
+    by_id = {m.id: m for m in page.all_models}
+    assert by_id["OpenVINO/Qwen3-0.6B-int4-ov"].installed is True
+    assert by_id["OpenVINO/other-model"].installed is False
+
+    page._select_by_id("OpenVINO/Qwen3-0.6B-int4-ov")
+    _wait(qapp, 80)
+    badges = [b.text() for b in page.findChildren(Badge)]
+    assert "In library" in badges
+    buttons = [b.text() for b in page.findChildren(AppButton)]
+    assert "Download again" in buttons and "Download model" not in buttons
+
+    # Removing the folder refreshes the mark when the page is shown again.
+    shutil.rmtree(installed)
+    page.on_show()
+    _wait(qapp, 80)
+    assert {m.id: m.installed for m in page.all_models}["OpenVINO/Qwen3-0.6B-int4-ov"] is False
+    assert page.detail_model is not None and page.detail_model.installed is False
+    badges = [b.text() for b in page.findChildren(Badge)]
+    assert "In library" not in badges
+    buttons = [b.text() for b in page.findChildren(AppButton)]
+    assert "Download model" in buttons
+
+
+def _online_playground_status():
+    from vinodeck.deployment import DeploymentEntry, DeploymentInfo
+    from vinodeck.server_state import ServerStatus
+
+    info = DeploymentInfo(entries=[
+        DeploymentEntry(path="a/llm", name="llm", mode="CPU", device="CPU", category="llm", source_kind="graph"),
+        DeploymentEntry(path="a/embed", name="embed", mode="CPU", device="CPU", category="embed", source_kind="graph"),
+        DeploymentEntry(path="a/flux", name="flux", mode="CPU", device="CPU", category="image", source_kind="graph"),
+        DeploymentEntry(path="a/asr", name="asr", mode="CPU", device="CPU", category="asr", source_kind="graph"),
+    ], models_dir="/m", deploy_dir="/d")
+    return ServerStatus(state="running", port=18042, container_running=True, api_up=True,
+                        served_models=["llm", "embed", "flux", "asr"], deployment=info)
+
+
+def test_playground_classify_models_includes_images():
+    from vinodeck.pages.playground import classify_models
+
+    status = _online_playground_status()
+    chat, emb, img = classify_models(status.deployment, status.served_models, status.state)
+    assert [c[0] for c in chat] == ["llm"]
+    assert [e[0] for e in emb] == ["embed"]
+    assert [i[0] for i in img] == ["flux"]
+    # Without a deployment manifest, served ids are classified by name heuristics.
+    chat2, emb2, img2 = classify_models(None, ["my-chat", "text-embedding-model", "FLUX.1-schnell"], "external")
+    assert [c[0] for c in chat2] == ["my-chat"]
+    assert [e[0] for e in emb2] == ["text-embedding-model"]
+    assert [i[0] for i in img2] == ["FLUX.1-schnell"]
+
+
+def test_playground_speed_test_and_image_generation(window, qapp, monkeypatch, tmp_path):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    from vinodeck.api_client import ChatResult, ImageResult
+    from vinodeck.pages import playground as pg
+    from vinodeck.server_state import ServerStatus
+
+    # Stop the status poller so the synthetic online status stays in place during the test.
+    thread = getattr(window, "status_thread", None)
+    if thread is not None:
+        thread.stop()
+        thread.wait(1500)
+
+    page = window.pages["playground"]
+    window.show_page("playground")
+    _wait(qapp, 100)
+
+    # Offline: the new modes are reachable but disabled, with an explanatory hint.
+    page.mode_seg.set_value("image", emit=True)
+    _wait(qapp, 50)
+    assert page.image_page.isHidden() is False and page.chat_page.isHidden() is True
+    assert page.image_model_combo.currentData() is None
+    assert page.btn_generate.isEnabled() is False
+    page.mode_seg.set_value("speed", emit=True)
+    _wait(qapp, 50)
+    assert page.speed_page.isHidden() is False and page.chat_model_combo.isHidden() is False
+    assert page.btn_speed.isEnabled() is False
+
+    page.on_status_changed(_online_playground_status())
+    _wait(qapp, 80)
+    assert page.stack.currentIndex() == 1
+    assert page.chat_model_combo.currentData() == "llm"
+    assert page.image_model_combo.currentData() == "flux"
+    assert page.btn_speed.isEnabled() is True
+
+    # --- speed test -------------------------------------------------------
+    calls = []
+
+    def fake_chat(base, model, messages, **kwargs):
+        calls.append((base, model, messages, kwargs))
+        return ChatResult(text="ok", prompt_tokens=10, completion_tokens=20, elapsed=1.0, ttft=0.2)
+
+    monkeypatch.setattr(pg, "chat_completion", fake_chat)
+    page.speed_runs.setValue(2)
+    page.speed_tokens.setValue(64)
+    page.btn_speed.click()
+    deadline = time.monotonic() + 5
+    while page.speed_task is not None and time.monotonic() < deadline:
+        _wait(qapp, 30)
+    _wait(qapp, 80)
+    assert len(calls) == 2
+    _base, model, messages, kwargs = calls[0]
+    assert model == "llm" and messages == [{"role": "user", "content": page.speed_prompt.toPlainText().strip()}]
+    assert kwargs["temperature"] == 0.0 and kwargs["max_tokens"] == 64
+    assert kwargs["stream"] is True and kwargs["include_usage"] is True
+    assert page.speed_result_card.isHidden() is False
+    assert page.speed_value.text() == "20.0"
+    assert page.speed_stat_values["tokens"].text() == "40"
+    assert page.speed_stat_values["runs"].text() == "2"
+    assert page.speed_stat_values["ttft"].text() == "0.20 s"
+    assert "Speed test with llm: 20.0 tok/s" in window.console.toPlainText()
+    assert page.btn_speed.isEnabled() is True
+
+    # --- image generation -------------------------------------------------
+    image = QImage(16, 12, QImage.Format.Format_RGB32)
+    image.fill(QColor("#ff0000"))
+    buffer = QBuffer()
+    assert buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buffer, "PNG")
+    png_bytes = bytes(buffer.data())
+
+    seen = {}
+
+    def fake_generate(base, model, prompt, **kwargs):
+        seen.update({"base": base, "model": model, "prompt": prompt, **kwargs})
+        kwargs["on_response"](None)
+        return ImageResult(images=[png_bytes], elapsed=2.5)
+
+    monkeypatch.setattr(pg, "generate_image", fake_generate)
+    page.mode_seg.set_value("image", emit=True)
+    _wait(qapp, 50)
+    assert page.image_page.isHidden() is False and page.image_model_combo.isHidden() is False
+    assert page.btn_generate.isEnabled() is True
+    page.image_prompt.setPlainText("a red fox")
+    page.image_negative.setText("blurry")
+    page.image_size_combo.setCurrentText("768x768")
+    page.image_steps_spin.setValue(12)
+    page.image_guidance_spin.setValue(3.5)
+    page.image_seed_spin.setValue(7)
+    page.btn_generate.click()
+    deadline = time.monotonic() + 5
+    while page.image_task is not None and time.monotonic() < deadline:
+        _wait(qapp, 30)
+    _wait(qapp, 80)
+    assert seen["base"].startswith("http://127.0.0.1:18042")
+    assert seen["model"] == "flux" and seen["prompt"] == "a red fox"
+    assert seen["size"] == "768x768" and seen["negative_prompt"] == "blurry"
+    assert seen["num_inference_steps"] == 12 and seen["guidance_scale"] == 3.5 and seen["seed"] == 7
+    assert page.image_result_card.isHidden() is False
+    shown = page.image_preview.pixmap()
+    assert not shown.isNull() and shown.width() == 16 and shown.height() == 12
+    assert "flux" in page.image_meta.text() and "16×12" in page.image_meta.text()
+    output = tmp_path / "fox.png"
+    assert page.save_image_to(str(output)) is True
+    assert output.read_bytes() == png_bytes
+    assert "Image generated with flux" in window.console.toPlainText()
+    assert "Image saved" in window.console.toPlainText()
+
+    # Invalid size is rejected before any request is made.
+    page.image_size_combo.setCurrentText("huge")
+    assert page._image_params() is None

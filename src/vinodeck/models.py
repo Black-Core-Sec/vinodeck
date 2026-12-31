@@ -281,6 +281,53 @@ def _dir_stats(path: Path) -> tuple[int, int, float]:
     return total, count, modified
 
 
+def installed_model_ids(models_dir: str | os.PathLike, max_depth: int = 5) -> set[str]:
+    """Lower-case relative paths of model folders already present in the model directory.
+
+    Lightweight alternative to scan_models: never stats model files, only checks for the marker
+    files that make a folder servable. Used to mark downloaded rows in the Hugging Face catalog.
+    """
+    base = Path(os.path.abspath(os.path.expanduser(str(models_dir))))
+    found: set[str] = set()
+    if not base.is_dir():
+        return found
+
+    def walk(directory: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        if _is_model_dir(directory) and directory != base:
+            found.add(os.path.relpath(directory, base).replace(os.sep, "/").lower())
+            return
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False) or entry.name.startswith("."):
+                continue
+            if entry.name in {"__pycache__", "node_modules"}:
+                continue
+            walk(Path(entry.path), depth + 1)
+
+    walk(base, 0)
+    return found
+
+
+def is_model_installed(repo_id: str, installed_ids: set[str] | frozenset[str]) -> bool:
+    """True when a Hugging Face repo id already has a folder in the local library.
+
+    Matches either the full ``owner/name`` path (OVMS pull layout) or a top-level folder named
+    after the repository (a manually placed model).
+    """
+    rid = str(repo_id or "").strip().strip("/").lower()
+    if not rid:
+        return False
+    if rid in installed_ids:
+        return True
+    base = rid.rsplit("/", 1)[-1]
+    return base in installed_ids
+
+
 def scan_models(models_dir: str | os.PathLike, max_depth: int = 5) -> list[LocalModel]:
     """Find servable OpenVINO models (folders or nested org/model layouts) under models_dir."""
     base = Path(os.path.abspath(os.path.expanduser(str(models_dir))))

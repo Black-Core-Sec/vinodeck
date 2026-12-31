@@ -1,6 +1,8 @@
 """OpenAI-compatible OVMS REST client used by the playground and server health checks."""
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import math
 import threading
@@ -29,12 +31,104 @@ class ChatResult:
     finish_reason: str = ""
     error: str = ""
     cancelled: bool = False
+    ttft: float = 0.0            # seconds until the first generated token (reasoning or content)
+    stream_chunks: int = 0       # non-empty SSE delta chunks; fallback token estimate when usage is missing
     _stop_reason: str = "stop"
+
+    @property
+    def effective_completion_tokens(self) -> int:
+        """Server-reported completion tokens, or a chunk-count estimate for streams without usage."""
+        return self.completion_tokens if self.completion_tokens > 0 else self.stream_chunks
+
+    @property
+    def tokens_estimated(self) -> bool:
+        return self.completion_tokens <= 0 and self.stream_chunks > 0
 
 
 @dataclass
 class EmbedResult:
     vectors: list[list[float]] = field(default_factory=list)
+
+
+@dataclass
+class ImageResult:
+    images: list[bytes] = field(default_factory=list)
+    elapsed: float = 0.0
+
+
+@dataclass
+class SpeedSample:
+    """One generation run measured by the speed test."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    elapsed: float = 0.0
+    ttft: float = 0.0
+    estimated: bool = False
+
+    @classmethod
+    def from_chat_result(cls, result: ChatResult) -> "SpeedSample":
+        elapsed = max(float(result.elapsed), 0.0)
+        ttft = float(result.ttft) if 0.0 < float(result.ttft) <= elapsed else elapsed
+        return cls(
+            prompt_tokens=int(result.prompt_tokens),
+            completion_tokens=int(result.effective_completion_tokens),
+            elapsed=elapsed,
+            ttft=ttft,
+            estimated=bool(result.tokens_estimated),
+        )
+
+    @property
+    def tokens_per_second(self) -> float:
+        """End-to-end generation speed including time to first token."""
+        return self.completion_tokens / self.elapsed if self.elapsed > 0 else 0.0
+
+    @property
+    def decoding_tokens_per_second(self) -> float:
+        """Speed while decoding after the first token arrived."""
+        decode_time = self.elapsed - self.ttft
+        if decode_time <= 0:
+            return self.tokens_per_second
+        return self.completion_tokens / decode_time
+
+
+@dataclass
+class SpeedReport:
+    """Aggregated result of several speed test runs."""
+
+    samples: list[SpeedSample] = field(default_factory=list)
+
+    @property
+    def total_tokens(self) -> int:
+        return sum(sample.completion_tokens for sample in self.samples)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return sum(sample.prompt_tokens for sample in self.samples)
+
+    @property
+    def total_elapsed(self) -> float:
+        return sum(sample.elapsed for sample in self.samples)
+
+    @property
+    def avg_ttft(self) -> float:
+        return sum(sample.ttft for sample in self.samples) / len(self.samples) if self.samples else 0.0
+
+    @property
+    def tokens_per_second(self) -> float:
+        total = self.total_elapsed
+        return self.total_tokens / total if total > 0 else 0.0
+
+    @property
+    def decoding_tokens_per_second(self) -> float:
+        decode_time = sum(max(sample.elapsed - sample.ttft, 0.0) for sample in self.samples)
+        if decode_time <= 0:
+            return self.tokens_per_second
+        return self.total_tokens / decode_time
+
+    @property
+    def any_estimated(self) -> bool:
+        return any(sample.estimated for sample in self.samples)
 
 
 def _session() -> requests.Session:
@@ -138,7 +232,7 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
                     on_response: Callable[[requests.Response], None] | None = None,
                     cancel_event: threading.Event | None = None,
                     timeout: tuple[float, float] = (5.0, 900.0), api_key: str = "",
-                    extra_body: dict | None = None) -> ChatResult:
+                    extra_body: dict | None = None, include_usage: bool = True) -> ChatResult:
     """Send a chat completion. Streams deltas through callbacks; raises ApiError on HTTP/transport errors.
 
     extra_body lets callers pass OpenVINO GenAI request options such as ``num_assistant_tokens``
@@ -155,6 +249,9 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
         "temperature": float(temperature),
         "stream": bool(stream),
     }
+    if stream and include_usage:
+        # Ask OVMS for a final usage chunk so tokens/s is based on real token counts, not an estimate.
+        payload["stream_options"] = {"include_usage": True}
     if extra_body:
         payload.update({k: v for k, v in extra_body.items() if k not in ("model", "messages", "stream")})
     result = ChatResult()
@@ -191,6 +288,7 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
                     result.prompt_tokens = int(usage.get("prompt_tokens") or 0)
                     result.completion_tokens = int(usage.get("completion_tokens") or 0)
                     result.elapsed = time.monotonic() - started
+                    result.ttft = result.elapsed
                     return result
                 for raw_line in response.iter_lines(decode_unicode=True):
                     if cancel_event is not None and cancel_event.is_set():
@@ -223,6 +321,10 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
                     text, reasoning = _extract_message_text(delta)
                     if choice.get("finish_reason"):
                         result.finish_reason = str(choice["finish_reason"])
+                    if reasoning or text:
+                        if not result.ttft:
+                            result.ttft = time.monotonic() - started
+                        result.stream_chunks += 1
                     if reasoning:
                         result.reasoning += reasoning
                         if on_reasoning:
@@ -274,6 +376,74 @@ def embed(base_url: str, model: str, inputs: str | list[str], timeout: tuple[flo
             raise ApiError(tr("Unexpected embeddings format in the OVMS response."))
         vectors.append([float(v) for v in vector])
     return EmbedResult(vectors=vectors)
+
+
+def generate_image(base_url: str, model: str, prompt: str, *, size: str = "auto", n: int = 1,
+                   negative_prompt: str = "", num_inference_steps: int | None = None,
+                   guidance_scale: float | None = None, seed: int | None = None,
+                   timeout: tuple[float, float] = (5.0, 900.0), api_key: str = "",
+                   on_response: Callable[[requests.Response], None] | None = None,
+                   cancel_event: threading.Event | None = None) -> ImageResult:
+    """POST /v1/images/generations and return the decoded PNG/JPEG bytes from ``data[].b64_json``."""
+    if not prompt.strip():
+        raise ApiError(tr("Enter a prompt for image generation."))
+    url = base_url.rstrip("/") + "/v1/images/generations"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload: dict = {
+        "model": model,
+        "prompt": prompt.strip(),
+        "size": (size or "auto").strip(),
+        "n": max(1, int(n)),
+        "response_format": "b64_json",
+    }
+    if negative_prompt.strip():
+        payload["negative_prompt"] = negative_prompt.strip()
+    if num_inference_steps:
+        payload["num_inference_steps"] = int(num_inference_steps)
+    if guidance_scale is not None:
+        payload["guidance_scale"] = float(guidance_scale)
+    if seed:
+        payload["rng_seed"] = int(seed)
+    started = time.monotonic()
+    try:
+        with _session() as session:
+            response = session.post(url, json=payload, headers=headers, timeout=timeout, stream=True)
+            if on_response is not None:
+                on_response(response)
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ApiError(tr("Cancelled"))
+                if not response.ok:
+                    raise ApiError(_error_from_response(response))
+                try:
+                    data = json.loads(response.content.decode("utf-8", errors="replace"))
+                except ValueError as exc:
+                    raise ApiError(tr("Unexpected response from OVMS (not JSON).")) from exc
+            finally:
+                response.close()
+    except ApiError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ApiError(tr("Cancelled")) from exc
+        raise
+    except requests.RequestException as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ApiError(tr("Cancelled")) from exc
+        raise ApiError(tr("Request to OVMS failed: {error}").format(error=str(exc))) from exc
+    items = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        raise ApiError(tr("OVMS returned no images. Is “{model}” an image generation model?").format(model=model))
+    images: list[bytes] = []
+    for item in items:
+        raw = item.get("b64_json") if isinstance(item, dict) else None
+        if not isinstance(raw, str) or not raw.strip():
+            raise ApiError(tr("OVMS returned an image without b64_json data."))
+        try:
+            images.append(base64.b64decode(raw, validate=True))
+        except (binascii.Error, ValueError) as exc:
+            raise ApiError(tr("OVMS returned an invalid base64 image.")) from exc
+    return ImageResult(images=images, elapsed=time.monotonic() - started)
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

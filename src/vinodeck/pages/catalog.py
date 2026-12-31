@@ -16,7 +16,8 @@ from ..hf_catalog import (CatalogError, CatalogModel, cached_detail, fetch_catal
                           model_supports_pull, normalize_repo_input, read_cached_catalog)
 from ..hardware import estimate_memory
 from ..i18n import tr
-from ..models import CATEGORIES, TASKS, detect_category, detect_quant, quant_tone
+from ..models import (CATEGORIES, TASKS, detect_category, detect_quant, installed_model_ids,
+                      is_model_installed, quant_tone)
 from ..runtime import friendly_docker_error, is_noise_line, pull_progress_from_line
 from ..tasks import Task
 from ..theme import to_qcolor
@@ -109,7 +110,10 @@ class CatalogTableModel(QAbstractTableModel):
                 return relative_time(model.last_modified) if model.last_modified else "—"
         if role == Qt.ItemDataRole.ToolTipRole:
             if col == 0:
-                return f"{model.id}\n{tr('Click to see details')}"
+                tip = model.id
+                if model.installed:
+                    tip += f"\n{tr('Already in the local library')}"
+                return f"{tip}\n{tr('Click to see details')}"
         return None
 
 
@@ -147,13 +151,23 @@ class CatalogDelegate(QStyledItemDelegate):
             name_font = QFont("Inter")
             name_font.setPixelSize(13)
             name_font.setWeight(QFont.Weight.DemiBold)
+            fm = QFontMetrics(name_font)
+            mark_font = QFont("Inter")
+            mark_font.setPixelSize(11)
+            mark_font.setWeight(QFont.Weight.DemiBold)
+            mark_fm = QFontMetrics(mark_font)
+            mark_text = ("✓ " + tr("In library")) if model.installed else ""
+            mark_width = (mark_fm.horizontalAdvance(mark_text) + 14) if mark_text else 0
             painter.setFont(name_font)
             painter.setPen(text_color)
-            left = rect.left() + 14
-            fm = QFontMetrics(name_font)
-            name = fm.elidedText(model.name, Qt.TextElideMode.ElideMiddle, rect.width() - 26)
+            name = fm.elidedText(model.name, Qt.TextElideMode.ElideMiddle, max(60, rect.width() - 26 - mark_width))
             painter.drawText(rect.adjusted(14, 7, -10, -rect.height() // 2),
                              int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), name)
+            if mark_text:
+                painter.setFont(mark_font)
+                painter.setPen(to_qcolor(p.green))
+                painter.drawText(rect.adjusted(0, 7, -14, -rect.height() // 2),
+                                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), mark_text)
             sub_font = QFont("Inter")
             sub_font.setPixelSize(11)
             painter.setFont(sub_font)
@@ -340,6 +354,7 @@ class CatalogPage(BasePage):
         self.detail_model: CatalogModel | None = None
         self.downloads: dict[str, dict] = {}
         self._pending_details: set[str] = set()
+        self._installed: set[str] = set()
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(140)
@@ -562,10 +577,18 @@ class CatalogPage(BasePage):
             self.loading_widget.show()
             self.table.hide()
 
+    def _sync_installed(self) -> None:
+        """Re-scan the model folder for downloaded models and flag catalog rows already present."""
+        ids = installed_model_ids(self.settings.models_dir)
+        self._installed = ids
+        for m in self.all_models:
+            m.installed = is_model_installed(m.id, ids)
+
     def _set_catalog(self, models: list[CatalogModel], from_cache: bool, stamp: str) -> None:
         self.all_models = models
         self.stamp = stamp
         self.from_cache = from_cache
+        self._sync_installed()
         self.apply_filters()
         self.window.log(
             tr("Catalog loaded: {n} models ({source}{cached}).").format(
@@ -749,6 +772,8 @@ class CatalogPage(BasePage):
             top.addWidget(Badge(tr("Official"), "teal"))
         else:
             top.addWidget(Badge(tr("Community"), "muted"))
+        if m.installed:
+            top.addWidget(Badge(tr("In library"), "green"))
         top.addStretch(1)
         self.detail_layout.addLayout(top)
 
@@ -856,14 +881,24 @@ class CatalogPage(BasePage):
         supported = model_supports_pull(m) and bool(m.task)
         if supported:
             active = m.id in self.downloads
-            btn = AppButton(tr("Downloading…") if active else tr("Download model"), "primary", "download",
+            if active:
+                label, kind = tr("Downloading…"), "primary"
+            elif m.installed:
+                label, kind = tr("Download again"), "secondary"
+            else:
+                label, kind = tr("Download model"), "primary"
+            btn = AppButton(label, kind, "download",
                             slot=lambda _checked=False, rid=m.id, tsk=m.task: self.start_download(
                                 rid, tsk, from_catalog=True),
                             icon_size=15)
             btn.setEnabled(not active)
             self.detail_layout.addWidget(btn)
-            hint_text = tr("OVMS pulls “{repo}” with task {task} into {dir}.").format(
-                repo=m.id, task=m.task, dir=self.settings.models_dir)
+            if m.installed:
+                hint_text = tr("This model is already in your local library at {dir}. Serve it from the Server page "
+                               "or download a fresh copy.").format(dir=self.settings.models_dir)
+            else:
+                hint_text = tr("OVMS pulls “{repo}” with task {task} into {dir}.").format(
+                    repo=m.id, task=m.task, dir=self.settings.models_dir)
         else:
             disabled = AppButton(tr("Not available for OVMS pull"), "secondary", "download", icon_size=15)
             disabled.setEnabled(False)
@@ -994,6 +1029,8 @@ class CatalogPage(BasePage):
         if not self.downloads:
             self.downloads_card.hide()
         if ok:
+            self._sync_installed()
+            self.table.viewport().update()
             self.window.toast(tr("Downloaded {repo}").format(repo=repo_id))
             self.window.log(tr("Download finished: {repo}").format(repo=repo_id), "ok")
         else:
@@ -1009,7 +1046,13 @@ class CatalogPage(BasePage):
 
     # -------------------------------------------------------------------- hooks
     def on_show(self) -> None:
-        if not self.all_models and not self.fetching and not self.loading_widget.isVisible():
+        if self.all_models:
+            self._sync_installed()
+            self.apply_filters()
+            if self.detail_model is not None:
+                self._render_detail(self.detail_model)
+            self.table.viewport().update()
+        elif not self.fetching and not self.loading_widget.isVisible():
             self.refresh_catalog(force=False)
 
     def apply_theme(self, palette) -> None:

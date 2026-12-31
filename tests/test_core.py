@@ -998,3 +998,28 @@ class TestBuildDeployment:
         save_manifest(info)
         loaded = load_manifest(tmp_path / "d")
         assert loaded is not None and loaded.deploy_dir == str(tmp_path / "d")
+
+
+def test_installed_model_ids_and_matching(tmp_path):
+    from vinodeck.models import installed_model_ids, is_model_installed
+
+    models = tmp_path / "models"
+    pulled = models / "OpenVINO" / "Qwen3-0.6B-int4-ov"
+    pulled.mkdir(parents=True)
+    (pulled / "graph.pbtxt").write_text("x", encoding="utf-8")
+    standalone = models / "standalone-model"
+    standalone.mkdir(parents=True)
+    (standalone / "model.xml").write_text("<net/>", encoding="utf-8")
+    (standalone / "model.bin").write_bytes(b"0")
+    (models / "not-a-model").mkdir()
+    (models / "nested" / "empty").mkdir(parents=True)
+
+    ids = installed_model_ids(models)
+    assert ids == {"openvino/qwen3-0.6b-int4-ov", "standalone-model"}
+    assert is_model_installed("OpenVINO/Qwen3-0.6B-int4-ov", ids) is True
+    assert is_model_installed("openvino/qwen3-0.6b-int4-ov", ids) is True
+    assert is_model_installed("someone/Qwen3-0.6B-int4-ov", ids) is False
+    assert is_model_installed("other/standalone-model", ids) is True
+    assert is_model_installed("OpenVINO/missing", ids) is False
+    assert is_model_installed("", ids) is False
+    assert installed_model_ids(tmp_path / "missing") == set()

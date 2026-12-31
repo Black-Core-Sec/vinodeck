@@ -44,6 +44,7 @@ class CatalogModel:
     gated: bool = False
     official: bool = True
     capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
+    installed: bool = False  # UI state: folder already exists in the local library
 
     @property
     def quant_title(self) -> str:
