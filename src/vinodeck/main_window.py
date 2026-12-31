@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainW
                                QPushButton, QSizePolicy, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from . import APP_NAME, __version__
-from .config import CONTAINER_NAME, Settings
+from .config import API_PREFIX, CONTAINER_NAME, Settings
 from .hardware import HardwareInfo, detect_hardware
 from .i18n import language, set_language, tr
 from .resources import find_asset
@@ -350,7 +350,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_sidebar_endpoint(self) -> None:
         status = self.server_status
-        self.side_url.setText(f"127.0.0.1:{self.settings.port}/v3")
+        self.side_url.setText(f"127.0.0.1:{self.settings.port}{API_PREFIX}")
         tone = status.tone
         color = self.palette_obj.tone(tone)[0]
         self.side_dot.setStyleSheet(f"font-size: 11px; color: {color};")
@@ -460,7 +460,7 @@ class MainWindow(QMainWindow):
             self.toast(message)
 
     def copy_endpoint(self) -> None:
-        self.copy_text(f"http://127.0.0.1:{self.settings.port}/v3", tr("Endpoint URL copied"))
+        self.copy_text(f"http://127.0.0.1:{self.settings.port}{API_PREFIX}", tr("Endpoint URL copied"))
 
     def open_url(self, url: str) -> None:
         QDesktopServices.openUrl(QUrl(url))

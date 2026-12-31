@@ -12,6 +12,7 @@ from .model_options import compact_model_options, normalize_model_options
 
 DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
 DEFAULT_PORT = 8000
+API_PREFIX = "/v1"  # OpenAI-compatible API prefix exposed by OVMS (also accepts /v3)
 CONTAINER_NAME = "vinodeck-server"
 PULL_CONTAINER_PREFIX = "vinodeck-pull"
 DEFAULT_START_TIMEOUT = 600

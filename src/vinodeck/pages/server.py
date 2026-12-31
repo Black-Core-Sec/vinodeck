@@ -591,9 +591,9 @@ class ServerPage(BasePage):
 
     def _update_endpoint_card(self) -> None:
         port = self.settings.port
-        url = f"http://127.0.0.1:{port}/v3"
+        url = f"http://127.0.0.1:{port}{config.API_PREFIX}"
         self.endpoint_label.setText(url)
-        container_url = f"http://host.docker.internal:{port}/v3"
+        container_url = f"http://host.docker.internal:{port}{config.API_PREFIX}"
         if self.settings.localhost_only:
             reach = tr("The API is published on 127.0.0.1 only.")
         else:
@@ -792,7 +792,7 @@ class ServerPage(BasePage):
                     t.write("  " + line.strip(), "err")
                 raise RuntimeError(outcome.error or tr("The server did not start."))
             save_manifest(info)
-            t.ok(tr("Server is ready at {url}").format(url=target_url + "/v3"))
+            t.ok(tr("Server is ready at {url}").format(url=target_url + config.API_PREFIX))
             for entry in info.entries:
                 t.ok(tr("  {name} · {model} · {device}").format(name=entry.name, model=entry.path, device=entry.device))
             return info
@@ -868,7 +868,7 @@ class ServerPage(BasePage):
             t.ok(tr("✓ Answer in {seconds} s ({tokens} tokens): {answer}").format(
                 seconds=f"{result.elapsed:.1f}", tokens=result.completion_tokens or "?",
                 answer=shorten(answer, 260)))
-            t.ok(tr("The API works. Use {url} in Open WebUI.").format(url=base + "/v3"))
+            t.ok(tr("The API works. Use {url} in Open WebUI.").format(url=base + config.API_PREFIX))
 
         self.test_task = Task("api-test", job)
         self.window.run_task(self.test_task)

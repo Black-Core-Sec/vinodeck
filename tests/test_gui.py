@@ -295,6 +295,11 @@ def test_settings_page_controls(window, qapp):
     page._on_port_edited()
     _wait(qapp, 50)
     assert window.settings.port == 18055
+    # The standard OpenAI /v1 prefix follows the configured port in every endpoint label.
+    assert window.side_url.text() == "127.0.0.1:18055/v1"
+    server_page = window.pages["server"]
+    assert server_page.endpoint_label.text() == "http://127.0.0.1:18055/v1"
+    assert "http://127.0.0.1:18055/v1" in server_page.connect_hint.text()
     page.toggle_localhost.set_checked_silent(False)
     page._on_localhost_toggled(False)
     assert window.settings.localhost_only is False

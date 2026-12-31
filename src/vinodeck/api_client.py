@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import requests
 
+from .config import API_PREFIX
 from .i18n import tr
 from .util import shorten
 
@@ -166,8 +167,8 @@ def _error_from_response(response: requests.Response) -> str:
 
 
 def list_models(base_url: str, timeout: float = 5.0, api_key: str = "") -> list[dict]:
-    """GET /v3/models; returns the list of model objects (each has at least 'id')."""
-    url = base_url.rstrip("/") + "/v3/models"
+    """GET /v1/models; returns the list of model objects (each has at least 'id')."""
+    url = base_url.rstrip("/") + API_PREFIX + "/models"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
         with _session() as session:
@@ -185,7 +186,7 @@ def list_models(base_url: str, timeout: float = 5.0, api_key: str = "") -> list[
 
 
 def model_ready(base_url: str, name: str, timeout: float = 3.0) -> bool:
-    """KServe readiness probe used for non-generative models, which are absent from /v3/models."""
+    """KServe readiness probe used for non-generative models, which are absent from /v1/models."""
     url = base_url.rstrip("/") + "/v2/models/" + quote(name, safe="") + "/ready"
     try:
         with _session() as session:
@@ -238,7 +239,7 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
     extra_body lets callers pass OpenVINO GenAI request options such as ``num_assistant_tokens``
     (speculative decoding) or ``branching_factor`` / ``tree_depth`` (EAGLE3 tree drafting).
     """
-    url = base_url.rstrip("/") + "/v3/chat/completions"
+    url = base_url.rstrip("/") + API_PREFIX + "/chat/completions"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -349,8 +350,8 @@ def chat_completion(base_url: str, model: str, messages: list[dict], *, max_toke
 
 def embed(base_url: str, model: str, inputs: str | list[str], timeout: tuple[float, float] = (5.0, 300.0),
           api_key: str = "") -> EmbedResult:
-    """POST /v3/embeddings and return one vector per input."""
-    url = base_url.rstrip("/") + "/v3/embeddings"
+    """POST /v1/embeddings and return one vector per input."""
+    url = base_url.rstrip("/") + API_PREFIX + "/embeddings"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -387,7 +388,7 @@ def generate_image(base_url: str, model: str, prompt: str, *, size: str = "auto"
     """POST /v1/images/generations and return the decoded PNG/JPEG bytes from ``data[].b64_json``."""
     if not prompt.strip():
         raise ApiError(tr("Enter a prompt for image generation."))
-    url = base_url.rstrip("/") + "/v1/images/generations"
+    url = base_url.rstrip("/") + API_PREFIX + "/images/generations"
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

@@ -33,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        if self.path == "/v3/models":
+        if self.path == "/v1/models":
             self._json(200, {"data": [{"id": "llm-one"}, {"id": "embed-one"}]})
         elif self.path.startswith("/v2/models/") and self.path.endswith("/ready"):
             name = self.path[len("/v2/models/"):-len("/ready")]
@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        if self.path == "/v3/chat/completions":
+        if self.path == "/v1/chat/completions":
             Handler.last_chat_body = body
             model = body.get("model")
             if model == "broken":
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             n = int(body.get("n") or 1)
             encoded = base64.b64encode(FAKE_PNG).decode()
             self._json(200, {"data": [{"b64_json": encoded} for _ in range(n)]})
-        elif self.path == "/v3/embeddings":
+        elif self.path == "/v1/embeddings":
             if body.get("model") == "not-embed":
                 self._json(400, {"error": {"message": "not an embedding model"}})
                 return

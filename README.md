@@ -10,7 +10,7 @@
 **VinoDeck** — настольный пункт управления [OpenVINO Model Server](https://github.com/openvinotoolkit/model_server)
 в Docker: каталог готовых моделей с Hugging Face, локальная библиотека, запуск инференса на CPU / Intel GPU / NPU
 в один клик и встроенная песочница для чата и эмбеддингов через локальный OpenAI-совместимый API
-(`http://127.0.0.1:8000/v3`).
+(`http://127.0.0.1:8000/v1`).
 
 Приложение для Linux (Manjaro / Arch, x86_64), написано с нуля на Python + PySide6 и поставляется одним файлом
 **AppImage**: внутри уже есть Python, Qt и шрифты, из зависимостей нужен только Docker. Интерфейс на русском и
@@ -145,22 +145,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.3.1 — `VinoDeck-1.3.1-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.3.2 — `VinoDeck-1.3.2-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.3.1-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.3.1-x86_64.AppImage
-./VinoDeck-1.3.1-x86_64.AppImage
+sha256sum -c VinoDeck-1.3.2-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.3.2-x86_64.AppImage
+./VinoDeck-1.3.2-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.3.1-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.3.2-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.1-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.2-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -180,7 +180,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.1-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.3.1-x86_64.AppImage --appimage-extract
+./VinoDeck-1.3.2-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -223,8 +223,9 @@ docker run --rm hello-world
 - **Контейнер.** Имя управляемого контейнера — `vinodeck-server`, метки `vinodeck.managed=true`,
   `vinodeck.role=server`. Наружу публикуется только REST-порт (по умолчанию `8000`); при включённом «Только
   localhost» он привязан к `127.0.0.1`. Загрузка моделей идёт одноразовыми контейнерами `vinodeck-pull-*`.
-- **API.** Используется OpenAI-совместимый интерфейс OVMS: `GET /v3/models`, `POST /v3/chat/completions`
-  (SSE-поток, при необходимости с `stream_options.include_usage`), `POST /v3/embeddings`,
+- **API.** Используется стандартный префикс OpenAI `/v1` (OVMS также принимает устаревший `/v3`):
+  `GET /v1/models`, `POST /v1/chat/completions`
+  (SSE-поток, при необходимости с `stream_options.include_usage`), `POST /v1/embeddings`,
   `POST /v1/images/generations` для генерации изображений, а также `GET /v2/models/<name>/ready` для проверки
   готовности. Ключ API не требуется.
 - **Данные.** Настройки — `~/.config/vinodeck/state.json`, кэш каталога и размеров — `~/.cache/vinodeck/`,
@@ -234,9 +235,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.3.1**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.3.2**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.3.1». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.3.2». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -247,7 +248,7 @@ docker run --rm hello-world
   git push --follow-tags origin main
   ```
 
-  Либо коротко: `make release VERSION=1.3.1 && git push --follow-tags origin main`.
+  Либо коротко: `make release VERSION=1.3.2 && git push --follow-tags origin main`.
 - **GitHub Actions:**
   - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
     (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
@@ -282,23 +283,23 @@ docker run --rm hello-world
 
 VinoDeck показывает готовые адреса в карточке **Endpoint** и после нажатия **Проверить API**.
 
-- **Адрес API:** `http://127.0.0.1:8000/v3` (порт и доступность извне — в настройках и на странице сервера).
+- **Адрес API:** `http://127.0.0.1:8000/v1` (порт и доступность извне — в настройках и на странице сервера).
 - **API-ключ:** любой непустой (например, `0` или `ovms`), OVMS его не проверяет.
 - **Имена моделей:** API ID из карточки Endpoint / списка моделей (например, `Qwen3-0.6B-int4`).
 
 Примеры `curl`:
 
 ```bash
-curl http://127.0.0.1:8000/v3/models
+curl http://127.0.0.1:8000/v1/models
 
-curl http://127.0.0.1:8000/v3/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" -d '{
     "model": "Qwen3-0.6B-int4",
     "messages": [{"role": "user", "content": "Привет! Кто ты?"}],
     "max_tokens": 128
   }'
 
-curl http://127.0.0.1:8000/v3/embeddings \
+curl http://127.0.0.1:8000/v1/embeddings \
   -H "Content-Type: application/json" -d '{
     "model": "Qwen3-Embedding-0.6B-int8",
     "input": ["кошка спит", "кот дремлет"]
@@ -312,7 +313,7 @@ curl http://127.0.0.1:8000/v3/embeddings \
 
    ```bash
    docker run -d --name open-webui --network=host \
-     -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/v3 \
+     -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/v1 \
      -e OPENAI_API_KEY=0 \
      -v open-webui:/app/backend/data \
      ghcr.io/open-webui/open-webui:main
@@ -324,7 +325,7 @@ curl http://127.0.0.1:8000/v3/embeddings \
    ```bash
    docker run -d --name open-webui -p 3000:8080 \
      --add-host=host.docker.internal:host-gateway \
-     -e OPENAI_API_BASE_URL=http://host.docker.internal:8000/v3 \
+     -e OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 \
      -e OPENAI_API_KEY=0 \
      -v open-webui:/app/backend/data \
      ghcr.io/open-webui/open-webui:main
@@ -332,7 +333,7 @@ curl http://127.0.0.1:8000/v3/embeddings \
 
 В самом Open WebUI: **Admin Settings → Connections → OpenAI API** — адрес и ключ уже будут подставлены из
 переменных окружения. Для других клиентов (Continue, Cline, Open WebUI в Flatpak и т. д.) укажите тот же базовый
-URL `.../v3` и любое имя модели из списка.
+URL `.../v1` и любое имя модели из списка.
 
 > Отключая «Только localhost», вы публикуете API на всех сетевых интерфейсах машины (порт будет доступен из
 > локальной сети). Включайте это осознанно.

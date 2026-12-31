@@ -32,6 +32,7 @@ class TestSettings:
     def test_defaults(self):
         s = Settings()
         assert s.port == 8000 and s.theme == "dark" and s.language == "" and s.localhost_only is True
+        assert config.API_PREFIX == "/v1"
         assert s.image == "openvino/model_server:latest-gpu"
         assert s.models_dir == str((Path(config.default_models_dir())).resolve()) or Path(s.models_dir).is_absolute()
 

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFrame, Q
                                QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from .. import config
 from ..api_client import (ChatResult, ImageResult, SpeedReport, SpeedSample, chat_completion, cosine_similarity,
                           embed, generate_image, vector_preview)
 from ..i18n import tr
@@ -745,7 +746,7 @@ class PlaygroundPage(BasePage):
         self._status = status
         self._online = status.active
         self.server_badge.set(status.label, status.tone)
-        self.endpoint_label.setText(f"127.0.0.1:{status.port}/v3" if self._online else "")
+        self.endpoint_label.setText(f"127.0.0.1:{status.port}{config.API_PREFIX}" if self._online else "")
         self.stack.setCurrentIndex(1 if self._online else 0)
         if not self._online:
             if self.chat_task and self.chat_task.isRunning():
