@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
 
 from .. import config
 from ..capabilities import capability_text
-from ..hf_catalog import (CatalogError, CatalogModel, cached_detail, fetch_catalog, fetch_model_details,
-                          model_supports_pull, normalize_repo_input, read_cached_catalog)
+from ..hf_catalog import (CatalogError, CatalogModel, cached_detail, detail_capabilities, fetch_catalog,
+                          fetch_model_details, model_supports_pull, normalize_repo_input, read_cached_catalog)
 from ..hardware import estimate_memory
 from ..i18n import tr
 from ..models import (CATEGORIES, TASKS, detect_category, detect_quant, installed_model_ids,
@@ -23,7 +23,7 @@ from ..tasks import Task
 from ..theme import to_qcolor
 from ..util import command_preview, human_count, human_size, relative_time, shorten
 from ..widgets import (AppButton, Badge, Card, EmptyState, IconButton, SegmentedControl, apply_theme_tree,
-                       capability_badge_grid, make_label)
+                       badge_flow, capability_badges_widget, make_label)
 from .base import BasePage, clear_layout, divider, page_header
 
 QUANT_FILTERS = ("", "INT4", "INT8", "FP16", "BF16", "FP32", "W8A16", "W4A16", "NF4", "MXFP4")
@@ -505,7 +505,7 @@ class CatalogPage(BasePage):
         # --- detail panel ----------------------------------------------------
         self.detail_panel = QFrame()
         self.detail_panel.setObjectName("detailPanel")
-        self.detail_panel.setFixedWidth(352)
+        self.detail_panel.setFixedWidth(420)
         detail_outer = QVBoxLayout(self.detail_panel)
         detail_outer.setContentsMargins(0, 0, 0, 0)
         detail_scroll = QScrollArea()
@@ -656,7 +656,9 @@ class CatalogPage(BasePage):
                 if scroll:
                     self.table.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
                 # Blocking signals above keeps selection silent; render the detail panel explicitly.
-                if self.selected_id != m.id or self.detail_model is None or self.detail_model.id != m.id:
+                # Compare object identity too: a refreshed catalog holds fresh CatalogModel instances.
+                if (self.selected_id != m.id or self.detail_model is None or self.detail_model.id != m.id
+                        or self.detail_model is not m):
                     self._on_row_changed(index, QModelIndex())
                 return
         self.selected_id = ""
@@ -664,6 +666,30 @@ class CatalogPage(BasePage):
         self._show_detail_placeholder()
 
     # ------------------------------------------------------------------- detail
+    @staticmethod
+    def _apply_detail(model: CatalogModel, entry: dict) -> bool:
+        """Apply cached/fetched repository details to a catalog model. Returns True when something changed."""
+        changed = False
+        size = entry.get("size") if isinstance(entry, dict) else None
+        if isinstance(size, int) and size > 0 and model.size_bytes != size:
+            model.size_bytes = size
+            changed = True
+        gated = bool(entry.get("gated")) if isinstance(entry, dict) else False
+        if model.gated != gated:
+            model.gated = gated
+            changed = True
+        caps = detail_capabilities(entry)
+        if caps is not None:
+            mtp = bool(caps.get("mtp"))
+            if model.capabilities.mtp != mtp:
+                model.capabilities.mtp = mtp
+                changed = True
+            draft = caps.get("draft")
+            if draft in ("dflash", "eagle3") and model.capabilities.draft != draft:
+                model.capabilities.draft = str(draft)
+                changed = True
+        return changed
+
     def _on_row_changed(self, current: QModelIndex, _previous: QModelIndex) -> None:
         if not current.isValid():
             return
@@ -672,15 +698,11 @@ class CatalogPage(BasePage):
             return
         self.selected_id = model.id
         self._render_detail(model)
-        if model.size_bytes is None:
-            cached = cached_detail(model.id)
-            if cached is not None:
-                size = cached.get("size")
-                if isinstance(size, int) and size > 0:
-                    model.size_bytes = size
-                if bool(cached.get("gated")):
-                    model.gated = True
-                self._render_detail(model)
+        cached = cached_detail(model.id)
+        if cached is not None and self._apply_detail(model, cached):
+            self._render_detail(model)
+        # Old cache entries (from before file-derived capabilities) are refreshed even when the size is known.
+        if cached is None or detail_capabilities(cached) is None:
             self._request_details(model.id)
 
     def _request_details(self, repo_id: str) -> None:
@@ -705,41 +727,15 @@ class CatalogPage(BasePage):
     def _on_details_loaded(self, result) -> None:
         repo_id, details = result
         self._pending_details.discard(repo_id)
-        size = details.get("size") if isinstance(details, dict) else None
-        gated = bool(details.get("gated")) if isinstance(details, dict) else False
-        file_caps = details.get("capabilities") if isinstance(details, dict) else None
-        for m in self.all_models:
-            if m.id == repo_id:
-                if isinstance(size, int) and size > 0:
-                    m.size_bytes = size
-                m.gated = gated
-                if isinstance(file_caps, dict):
-                    if file_caps.get("mtp"):
-                        m.capabilities.mtp = True
-                    if file_caps.get("draft") in ("dflash", "eagle3"):
-                        m.capabilities.draft = str(file_caps["draft"])
-                break
-        for m in self.models:
-            if m.id == repo_id:
-                if isinstance(size, int) and size > 0:
-                    m.size_bytes = size
-                m.gated = gated
-                if isinstance(file_caps, dict):
-                    if file_caps.get("mtp"):
-                        m.capabilities.mtp = True
-                    if file_caps.get("draft") in ("dflash", "eagle3"):
-                        m.capabilities.draft = str(file_caps["draft"])
-                break
+        entry = details if isinstance(details, dict) else {}
+        seen: set[int] = set()
+        for m in (*self.all_models, *self.models, self.detail_model):
+            if m is None or m.id != repo_id or id(m) in seen:
+                continue
+            seen.add(id(m))
+            self._apply_detail(m, entry)
         self.model.layoutChanged.emit()
         if self.selected_id == repo_id and self.detail_model and self.detail_model.id == repo_id:
-            if isinstance(size, int) and size > 0:
-                self.detail_model.size_bytes = size
-            self.detail_model.gated = gated
-            if isinstance(file_caps, dict):
-                if file_caps.get("mtp"):
-                    self.detail_model.capabilities.mtp = True
-                if file_caps.get("draft") in ("dflash", "eagle3"):
-                    self.detail_model.capabilities.draft = str(file_caps["draft"])
             self._render_detail(self.detail_model)
 
     def _show_detail_placeholder(self) -> None:
@@ -762,20 +758,15 @@ class CatalogPage(BasePage):
         clear_layout(self.detail_layout)
 
         # header
-        top = QHBoxLayout()
-        top.setSpacing(8)
         cat = CATEGORIES.get(m.category, CATEGORIES["other"])
-        badge = Badge(m.category_text, cat.tone)
-        top.addWidget(badge)
-        top.addWidget(Badge(m.quant_title, quant_tone(m.quant)))
+        top_badges = [(m.category_text, cat.tone, ""), (m.quant_title, quant_tone(m.quant), "")]
         if m.official:
-            top.addWidget(Badge(tr("Official"), "teal"))
+            top_badges.append((tr("Official"), "teal", ""))
         else:
-            top.addWidget(Badge(tr("Community"), "muted"))
+            top_badges.append((tr("Community"), "muted", ""))
         if m.installed:
-            top.addWidget(Badge(tr("In library"), "green"))
-        top.addStretch(1)
-        self.detail_layout.addLayout(top)
+            top_badges.append((tr("In library"), "green", ""))
+        self.detail_layout.addWidget(badge_flow(top_badges))
 
         name = QLabel(m.name)
         name.setWordWrap(True)
@@ -802,7 +793,7 @@ class CatalogPage(BasePage):
         hw = self.window.hardware_info
         if m.capabilities.has_badges():
             self.detail_layout.addWidget(make_label(tr("CAPABILITIES"), "kpiLabel"))
-            self.detail_layout.addLayout(capability_badge_grid(m.capabilities, columns=3))
+            self.detail_layout.addWidget(capability_badges_widget(m.capabilities))
 
         # size + fit
         size_box = QFrame()
@@ -814,15 +805,16 @@ class CatalogPage(BasePage):
         self.size_caption = make_label(tr("Download size (repository files)"), "kpiLabel")
         size_layout.addWidget(self.size_value)
         size_layout.addWidget(self.size_caption)
-        self.fit_badge = Badge(tr("Loading size…") if m.size_bytes is None else "", "muted")
+        self.fit_badge = Badge("", "muted", wrap=True)
         level, text, _kind = hw.fit_for_mode(m.size_bytes, "CPU")
         if m.size_bytes is None:
-            self.fit_badge.set(tr("Computing memory fit…") if m.id in self._pending_details else tr("Size unknown"), "muted")
+            self.fit_badge.set(tr("Computing memory fit…") if m.id in self._pending_details else tr("Size unknown"),
+                               "muted")
         else:
             self.fit_badge.set(tr("Est. RAM: {size} · {fit}").format(
                 size=human_size(estimate_memory(m.size_bytes)), fit=text),
                 {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"))
-        size_layout.addWidget(self.fit_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        size_layout.addWidget(self.fit_badge)
         if m.size_bytes is not None and (hw.gpu.available or hw.vram.known):
             gpu_level, gpu_text, gpu_kind = hw.fit_for_mode(m.size_bytes, "GPU")
             estimated = estimate_memory(m.size_bytes)
@@ -832,9 +824,10 @@ class CatalogPage(BasePage):
                 gpu_label = tr("Est. GPU shared: {size} · {fit}").format(size=human_size(estimated), fit=gpu_text)
             else:
                 gpu_label = gpu_text
-            self.gpu_fit_badge = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"))
+            self.gpu_fit_badge = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"),
+                                        wrap=True)
             self.gpu_fit_badge.setToolTip(hw.vram_summary())
-            size_layout.addWidget(self.gpu_fit_badge, 0, Qt.AlignmentFlag.AlignLeft)
+            size_layout.addWidget(self.gpu_fit_badge)
         self.detail_layout.addWidget(size_box)
 
         # stats

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Callable, Iterable
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation,
-                            Signal)
+from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer,
+                            QVariantAnimation, Signal)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen)
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
-                               QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from . import icons
 from .capabilities import capability_badges
@@ -38,13 +39,18 @@ def make_label(text: str = "", object_name: str | None = None, *, wrap: bool = F
 
 
 class Badge(QLabel):
-    """Small rounded label with a semantic tone."""
+    """Small rounded label with a semantic tone. ``wrap=True`` turns it into a full-width bar."""
 
-    def __init__(self, text: str = "", tone: str = "muted", parent: QWidget | None = None):
+    def __init__(self, text: str = "", tone: str = "muted", parent: QWidget | None = None, *, wrap: bool = False):
         super().__init__(text, parent)
         self.setProperty("tone", tone)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        if wrap:
+            self.setWordWrap(True)
+            self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        else:
+            self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
     def set(self, text: str, tone: str | None = None) -> None:
         self.setText(text)
@@ -61,17 +67,88 @@ def set_badge(label: QLabel, text: str, tone: str | None = None) -> None:
         repolish(label)
 
 
-def capability_badge_grid(caps, *, columns: int = 3, include_context: bool = True) -> QGridLayout:
-    """Grid of Badge widgets (label + tooltip) describing model capabilities."""
-    grid = QGridLayout()
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setHorizontalSpacing(6)
-    grid.setVerticalSpacing(6)
-    for index, (label, tone, tip) in enumerate(capability_badges(caps, include_context=include_context)):
+class FlowLayout(QLayout):
+    """Layout that lays items out left to right and wraps them onto new lines."""
+
+    def __init__(self, parent: QWidget | None = None, h_spacing: int = 6, v_spacing: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._h_spacing = h_spacing
+        self._v_spacing = v_spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x, y, line_height = area.x(), area.y(), 0
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._h_spacing
+            if next_x - self._h_spacing > area.right() + 1 and line_height > 0:
+                x = area.x()
+                y += line_height + self._v_spacing
+                next_x = x + hint.width() + self._h_spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
+def badge_flow(badges: Iterable[tuple[str, str, str]]) -> QWidget:
+    """A wrapping row of Badge widgets from (label, tone, tooltip) tuples."""
+    holder = QWidget()
+    holder.setObjectName("transparent")
+    flow = FlowLayout(holder)
+    for label, tone, tip in badges:
         badge = Badge(label, tone)
-        badge.setToolTip(tip)
-        grid.addWidget(badge, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft)
-    return grid
+        if tip:
+            badge.setToolTip(tip)
+        flow.addWidget(badge)
+    holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+    return holder
+
+
+def capability_badges_widget(caps, *, include_context: bool = True) -> QWidget:
+    """Wrapping row(s) of Badge widgets describing a model's capabilities."""
+    return badge_flow(capability_badges(caps, include_context=include_context))
 
 
 _ICON_COLOR_ATTR = {

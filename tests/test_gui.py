@@ -775,3 +775,124 @@ def test_playground_speed_test_and_image_generation(window, qapp, monkeypatch, t
     # Invalid size is rejected before any request is made.
     page.image_size_combo.setCurrentText("huge")
     assert page._image_params() is None
+
+
+
+def test_catalog_refreshes_legacy_details_for_mtp_badge(window, qapp):
+    """Old cached details without file-derived capabilities must be refreshed so MTP appears."""
+    import time as _time
+
+    from vinodeck import hf_catalog
+    from vinodeck.capabilities import capability_text
+    from vinodeck.hf_catalog import read_cached_catalog
+    from vinodeck.widgets import Badge
+
+    repo = "OpenVINO/qwen3-mtp-int4-ov"
+    raw = [{"id": repo, "author": "OpenVINO", "pipeline_tag": "text-generation",
+            "tags": ["openvino", "int4", "reasoning", "tool-calling"],
+            "downloads": 10, "likes": 2, "lastModified": "2026-01-01T00:00:00Z"}]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    # Legacy cache entry: size known, but the repository file list was never inspected.
+    hf_catalog.save_detail(repo, 15_971_440_474)
+    page = window.pages["catalog"]
+    # Ignore the background Hugging Face refresh started when the page was created.
+    page._on_catalog_loaded = lambda result: None
+    page._on_catalog_failed = lambda error: None
+    window.show_page("catalog")
+    _wait(qapp, 120)
+    page.fetching = True
+    # Build the fixture model directly: a background Hugging Face refresh may replace the on-disk cache.
+    models = [hf_catalog.normalize_model(raw[0], True, details=hf_catalog.load_details())]
+    page._set_catalog(models, True, "now")
+    requested: list[str] = []
+    page._request_details = requested.append
+    page._select_by_id(repo)
+    _wait(qapp, 80)
+    assert requested == [repo]
+    assert "MTP" not in [b.text() for b in page.findChildren(Badge)]
+    assert page.detail_model is not None and page.detail_model.capabilities.mtp is False
+
+    page._on_details_loaded((repo, {"size": 15_971_440_474, "gated": False,
+                                    "capabilities": {"mtp": True}}))
+    _wait(qapp, 80)
+    assert "MTP" in [b.text() for b in page.findChildren(Badge)]
+    assert page.detail_model.capabilities.mtp is True
+    model = next(m for m in page.all_models if m.id == repo)
+    assert model.capabilities.mtp is True
+    assert "MTP" in capability_text(model.capabilities, include_context=False)
+
+    # Once the cache records the inspected file list, selecting the model shows MTP without a new request.
+    hf_catalog.save_detail(repo, 15_971_444_000, capabilities={"mtp": True})
+    models = [hf_catalog.normalize_model(raw[0], True, details=hf_catalog.load_details())]
+    page._set_catalog(models, True, "now")
+    requested.clear()
+    page._select_by_id(repo)
+    _wait(qapp, 80)
+    assert requested == []
+    assert page.detail_model is not None and page.detail_model.size_bytes == 15_971_444_000
+    assert page.detail_model.capabilities.mtp is True
+    assert "MTP" in [b.text() for b in page.findChildren(Badge)]
+
+    # A later "no MTP" inspection clears a stale badge instead of keeping it forever.
+    page._on_details_loaded((repo, {"size": 15_971_444_001, "gated": False, "capabilities": {}}))
+    _wait(qapp, 80)
+    assert page.detail_model.capabilities.mtp is False
+    assert "MTP" not in [b.text() for b in page.findChildren(Badge)]
+
+
+def test_detail_panel_badges_wrap_within_width(window, qapp):
+    """The catalog detail panel is wider and badge rows/fit hints wrap instead of being clipped."""
+    import time as _time
+
+    from vinodeck import hf_catalog
+    from vinodeck.hf_catalog import read_cached_catalog
+    from vinodeck.widgets import Badge, FlowLayout, badge_flow
+
+    repo = "OpenVINO/qwen3-wide-int4-ov"
+    raw = [{"id": repo, "author": "OpenVINO", "pipeline_tag": "text-generation",
+            "tags": ["openvino", "int4", "reasoning", "tool-calling", "vision"],
+            "downloads": 10, "likes": 2, "lastModified": "2026-01-01T00:00:00Z"}]
+    hf_catalog._atomic_write(hf_catalog.catalog_cache_file(),
+                             {"official": {"fetched_at": _time.time(), "models": raw}})
+    hf_catalog.save_detail(repo, 15_971_440_474, capabilities={"mtp": True})
+    page = window.pages["catalog"]
+    page._on_catalog_loaded = lambda result: None
+    page._on_catalog_failed = lambda error: None
+    window.show_page("catalog")
+    _wait(qapp, 120)
+    page.fetching = True
+    models = [hf_catalog.normalize_model(raw[0], True, details=hf_catalog.load_details())]
+    page._set_catalog(models, True, "now")
+    page._request_details = lambda repo_id: None
+    page._select_by_id(repo)
+    _wait(qapp, 100)
+
+    assert page.detail_panel.width() >= 420
+    assert page.fit_badge.wordWrap() is True
+    content_width = page.detail_content.width()
+    for label in page.detail_content.findChildren(Badge):
+        if label.isVisible() and label.geometry().x() >= 0:
+            assert label.geometry().x() + label.geometry().width() <= content_width + 1, label.text()
+    assert page.fit_badge.geometry().width() <= content_width
+
+    # A flow row wraps onto extra lines when the available width is narrow.
+    holder = badge_flow([("MTP", "teal", ""), ("Reasoning", "violet", ""), ("Tools", "amber", ""),
+                         ("Context 128K", "muted", "")])
+    holder.resize(120, 20)
+    holder.show()
+    _wait(qapp, 50)
+    flow = holder.layout()
+    assert isinstance(flow, FlowLayout)
+    ys = {flow.itemAt(i).geometry().y() for i in range(flow.count())}
+    assert len(ys) > 1
+    assert holder.heightForWidth(120) > flow.itemAt(0).geometry().height() + 5
+    holder.deleteLater()
+
+    # Long fit hints wrap to multiple lines instead of being cut off at the panel edge.
+    long_badge = Badge("Est. GPU shared: 19.4 GB · Does not fit in shared GPU memory", "amber", wrap=True)
+    long_badge.resize(200, 40)
+    long_badge.show()
+    _wait(qapp, 50)
+    assert long_badge.height() > long_badge.fontMetrics().height() * 2
+    long_badge.deleteLater()

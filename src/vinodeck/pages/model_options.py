@@ -13,7 +13,7 @@ from ..model_options import (DEFAULT_MODEL_OPTIONS, DRAFT_DEVICES, KV_CACHE_PREC
                              REASONING_PARSERS, TOOL_PARSERS, compact_model_options, draft_folder_ready,
                              has_mtp_head, normalize_model_options)
 from ..models import is_within
-from ..widgets import AppButton, ToggleRow, apply_theme_tree, capability_badge_grid, make_label
+from ..widgets import AppButton, ToggleRow, apply_theme_tree, capability_badges_widget, make_label
 from .base import divider
 
 DRAFT_STRATEGY_LABELS = {"mtp": "MTP", "dflash": "DFlash", "eagle3": "EAGLE3", "fast_draft": "Fast Draft"}
@@ -47,7 +47,7 @@ class ModelOptionsDialog(QDialog):
             outer.addWidget(make_label(tr("Generation features apply to this model in the deployment. "
                                           "Restart the server to apply changes."), "muted", wrap=True))
         if capabilities is not None and capabilities.has_badges():
-            outer.addLayout(capability_badge_grid(capabilities, columns=4))
+            outer.addWidget(capability_badges_widget(capabilities))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

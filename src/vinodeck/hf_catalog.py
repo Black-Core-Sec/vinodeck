@@ -136,10 +136,22 @@ def save_detail(repo_id: str, size_bytes: int | None, gated: bool = False,
                 capabilities: dict | None = None) -> None:
     details = load_details()
     entry: dict = {"size": size_bytes, "gated": gated, "fetched_at": time.time()}
-    if capabilities:
+    if capabilities is not None:
         entry["capabilities"] = dict(capabilities)
     details[repo_id] = entry
     _atomic_write(model_details_cache_file(), details)
+
+
+def detail_capabilities(entry: dict | None) -> dict | None:
+    """File-derived capabilities stored with a details cache entry.
+
+    Returns None for old cache entries written before capability detection existed, so callers can
+    refresh them even when the repository size is already known.
+    """
+    if not isinstance(entry, dict):
+        return None
+    caps = entry.get("capabilities")
+    return caps if isinstance(caps, dict) else None
 
 
 def cached_detail(repo_id: str, details: dict | None = None, ttl: int = DETAILS_TTL) -> dict | None:
@@ -155,14 +167,18 @@ def fetch_model_details(repo_id: str, use_cache: bool = True) -> dict:
     if use_cache:
         cached = cached_detail(repo_id)
         if cached is not None:
-            return {"size": cached.get("size"), "gated": bool(cached.get("gated"))}
+            result: dict = {"size": cached.get("size"), "gated": bool(cached.get("gated"))}
+            caps = detail_capabilities(cached)
+            if caps is not None:
+                result["capabilities"] = caps
+            return result
     try:
         response = requests.get(f"{HF_API}/{repo_id}", params={"blobs": "true"}, timeout=20)
     except requests.RequestException as exc:
         raise CatalogError(tr("Could not reach Hugging Face: {error}").format(error=str(exc))) from exc
     if response.status_code in (401, 403):
-        save_detail(repo_id, None, gated=True)
-        return {"size": None, "gated": True}
+        save_detail(repo_id, None, gated=True, capabilities={})
+        return {"size": None, "gated": True, "capabilities": {}}
     if response.status_code == 404:
         raise CatalogError(tr("Model not found on Hugging Face: {repo}").format(repo=repo_id))
     if response.status_code == 429:
@@ -188,11 +204,9 @@ def fetch_model_details(repo_id: str, use_cache: bool = True) -> dict:
     size_value = size if size > 0 else None
     gated = bool(raw.get("gated"))
     file_caps = capabilities_from_files(file_names)
-    save_detail(repo_id, size_value, gated, capabilities=file_caps or None)
-    result: dict = {"size": size_value, "gated": gated}
-    if file_caps:
-        result["capabilities"] = file_caps
-    return result
+    # Store even an empty dict: its presence proves the repository file list was inspected.
+    save_detail(repo_id, size_value, gated, capabilities=file_caps)
+    return {"size": size_value, "gated": gated, "capabilities": file_caps}
 
 
 # --- catalog cache ------------------------------------------------------------

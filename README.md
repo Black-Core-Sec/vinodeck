@@ -145,22 +145,22 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.3.0 — `VinoDeck-1.3.0-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.3.1 — `VinoDeck-1.3.1-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.3.0-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.3.0-x86_64.AppImage
-./VinoDeck-1.3.0-x86_64.AppImage
+sha256sum -c VinoDeck-1.3.1-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.3.1-x86_64.AppImage
+./VinoDeck-1.3.1-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.3.0-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.3.1-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.0-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.1-x86_64.AppImage
 ```
 
 Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
@@ -180,7 +180,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.3.0-x86_64.AppImage
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.3.0-x86_64.AppImage --appimage-extract
+./VinoDeck-1.3.1-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -234,9 +234,9 @@ docker run --rm hello-world
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.3.0**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.3.1**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.3.0». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.3.1». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -247,7 +247,7 @@ docker run --rm hello-world
   git push --follow-tags origin main
   ```
 
-  Либо коротко: `make release VERSION=1.3.0 && git push --follow-tags origin main`.
+  Либо коротко: `make release VERSION=1.3.1 && git push --follow-tags origin main`.
 - **GitHub Actions:**
   - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
     (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
@@ -371,7 +371,7 @@ PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, �
 python -m pytest tests
 ```
 
-Набор из 177 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор из 179 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки и поиск уже
@@ -391,6 +391,7 @@ python -m pytest tests
 - `tests/test_gui.py` — дымовые тесты интерфейса: все пять страниц, темы, русский язык, выбор модели в каталоге,
   офлайн-песочница, диалог «Параметры OpenVINO» (MTP, черновая модель, валидация), сводка параметров в строке
   сервера, бейджи возможностей и VRAM в библиотеке, каталоге и на сервере, метка «В библиотеке» в каталоге,
+  обновление устаревшего кэша деталей ради бейджа MTP и перенос бейджей в широкой панели деталей,
   параметры спекулятивного декодирования в песочнице, тест скорости и генерация изображений в песочнице,
   настройки, снимок окна;
 - `tests/test_versioning.py` — SemVer-версия как единственный источник, динамическая версия в `pyproject.toml`,

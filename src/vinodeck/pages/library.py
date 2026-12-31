@@ -21,7 +21,7 @@ from ..tasks import Task
 from ..theme import to_qcolor
 from ..util import human_size, relative_time
 from ..widgets import (AppButton, Badge, Card, ConfirmDialog, EmptyState, IconButton, SelectableCard,
-                       apply_theme_tree, capability_badge_grid, make_label)
+                       apply_theme_tree, badge_flow, capability_badges_widget, make_label)
 from .base import BasePage, clear_layout, divider, page_header
 
 
@@ -123,7 +123,7 @@ class LibraryPage(BasePage):
         # --- detail ----------------------------------------------------------
         self.detail_panel = QFrame()
         self.detail_panel.setObjectName("detailPanel")
-        self.detail_panel.setFixedWidth(372)
+        self.detail_panel.setFixedWidth(420)
         detail_outer = QVBoxLayout(self.detail_panel)
         detail_outer.setContentsMargins(0, 0, 0, 0)
         detail_scroll = QScrollArea()
@@ -326,16 +326,12 @@ class LibraryPage(BasePage):
         cat = CATEGORIES.get(model.category, CATEGORIES["other"])
         clear_layout(self.detail_layout)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(Badge(tr(cat.label), cat.tone))
-        top.addWidget(Badge(model.quant or "—", quant_tone(model.quant)))
+        top_badges = [(tr(cat.label), cat.tone, ""), (model.quant or "—", quant_tone(model.quant), "")]
         if model.has_graph:
-            top.addWidget(Badge(tr("MediaPipe graph"), "teal"))
+            top_badges.append((tr("MediaPipe graph"), "teal", ""))
         elif model.xml_count:
-            top.addWidget(Badge(tr("OpenVINO IR"), "blue"))
-        top.addStretch(1)
-        self.detail_layout.addLayout(top)
+            top_badges.append((tr("OpenVINO IR"), "blue", ""))
+        self.detail_layout.addWidget(badge_flow(top_badges))
 
         name = QLabel(model.name)
         name.setWordWrap(True)
@@ -354,7 +350,7 @@ class LibraryPage(BasePage):
         hw = self.window.hardware_info
         if model.capabilities.has_badges():
             self.detail_layout.addWidget(make_label(tr("CAPABILITIES"), "kpiLabel"))
-            self.detail_layout.addLayout(capability_badge_grid(model.capabilities, columns=3))
+            self.detail_layout.addWidget(capability_badges_widget(model.capabilities))
 
         # size box
         size_box = QFrame()
@@ -367,9 +363,9 @@ class LibraryPage(BasePage):
         estimated = estimate_memory(model.size_bytes)
         level, text, _kind = hw.fit_for_mode(model.size_bytes, "CPU")
         fit = Badge(tr("{fit} · est. RAM {ram}").format(fit=text, ram=human_size(estimated)),
-                    {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"))
+                    {"fits": "green", "tight": "amber", "too_big": "red"}.get(level, "muted"), wrap=True)
         fit.setToolTip(tr("Estimated from model weights plus 25% runtime overhead; KV cache is not included unless set in OpenVINO options."))
-        size_layout.addWidget(fit, 0, Qt.AlignmentFlag.AlignLeft)
+        size_layout.addWidget(fit)
         if hw.gpu.available or hw.vram.known:
             gpu_level, gpu_text, gpu_kind = hw.fit_for_mode(model.size_bytes, "GPU")
             if gpu_kind == "vram":
@@ -379,9 +375,10 @@ class LibraryPage(BasePage):
                     fit=gpu_text, vram=human_size(estimated))
             else:
                 gpu_label = gpu_text
-            gpu_fit = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"))
+            gpu_fit = Badge(gpu_label, {"fits": "green", "tight": "amber", "too_big": "red"}.get(gpu_level, "muted"),
+                            wrap=True)
             gpu_fit.setToolTip(hw.vram_summary())
-            size_layout.addWidget(gpu_fit, 0, Qt.AlignmentFlag.AlignLeft)
+            size_layout.addWidget(gpu_fit)
         self.detail_layout.addWidget(size_box)
 
         grid = QGridLayout()

@@ -166,10 +166,10 @@ class TestModelDetails:
         payload = {"siblings": [{"size": 100}, {"size": 200}, {"size": None}, {"size": "x"}]}
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, payload)) as get:
             details = fetch_model_details("OpenVINO/demo")
-        assert details == {"size": 300, "gated": False}
+        assert details == {"size": 300, "gated": False, "capabilities": {}}
         assert get.call_args.kwargs["params"] == {"blobs": "true"}
         with patch.object(hf_catalog.requests, "get", side_effect=AssertionError("must use cache")):
-            assert fetch_model_details("OpenVINO/demo") == {"size": 300, "gated": False}
+            assert fetch_model_details("OpenVINO/demo") == {"size": 300, "gated": False, "capabilities": {}}
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, payload)):
             assert fetch_model_details("OpenVINO/demo", use_cache=False)["size"] == 300
 
@@ -189,13 +189,19 @@ class TestModelDetails:
             fetch_catalog("official")
         models, _age = read_cached_catalog("official")
         assert models[0].size_bytes == 3510 and models[0].capabilities.mtp is True
-        # without capabilities the plain result keeps the old shape
+        # A repository without MTP/draft files stores an empty dict: "inspected, nothing found".
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(200, {"siblings": []})):
-            assert fetch_model_details("org/plain", use_cache=False) == {"size": None, "gated": False}
+            assert fetch_model_details("org/plain", use_cache=False) == {
+                "size": None, "gated": False, "capabilities": {}}
+        assert hf_catalog.cached_detail("org/plain")["capabilities"] == {}
+        # Entries written before capability detection have no capabilities key and are reported as unknown.
+        hf_catalog.save_detail("org/legacy", 123)
+        assert hf_catalog.detail_capabilities(hf_catalog.cached_detail("org/legacy")) is None
+        assert hf_catalog.detail_capabilities(hf_catalog.cached_detail("org/plain")) == {}
 
     def test_gated_and_missing(self):
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(403)):
-            assert fetch_model_details("org/gated") == {"size": None, "gated": True}
+            assert fetch_model_details("org/gated") == {"size": None, "gated": True, "capabilities": {}}
         assert hf_catalog.cached_detail("org/gated")["gated"] is True
         with patch.object(hf_catalog.requests, "get", return_value=FakeResponse(404)):
             with pytest.raises(CatalogError):
