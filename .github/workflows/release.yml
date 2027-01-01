@@ -9,8 +9,8 @@ permissions:
   packages: write
 
 jobs:
-  release:
-    name: Build AppImage and publish release
+  appimage:
+    name: Test and build AppImage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,20 +45,98 @@ jobs:
       - name: Build AppImage
         run: bash packaging/build-appimage.sh
 
-      - name: Build and publish converter image
+      - name: Upload AppImage artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/VinoDeck-*-x86_64.AppImage
+            dist/VinoDeck-*-x86_64.AppImage.sha256
+          if-no-files-found: error
+
+  converter-image:
+    name: Build and publish converter image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches package version
+        id: version
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          IMAGE="ghcr.io/black-core-sec/vinodeck-converter:${VERSION}"
-          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-          docker build --pull -f containers/converter/Dockerfile -t "${IMAGE}" .
-          docker push "${IMAGE}"
+          VERSION="$(python3 -c 'import re, pathlib; print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", pathlib.Path("src/vinodeck/__init__.py").read_text(encoding="utf-8")).group(1))')"
+          echo "Package version: ${VERSION}; tag: ${GITHUB_REF_NAME}"
+          if [ "v${VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Тег ${GITHUB_REF_NAME} не совпадает с версией пакета v${VERSION}."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push converter image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: containers/converter/Dockerfile
+          platforms: linux/amd64
+          push: true
+          pull: true
+          tags: |
+            ghcr.io/black-core-sec/vinodeck-converter:${{ steps.version.outputs.version }}
+            ghcr.io/black-core-sec/vinodeck-converter:latest
+
+      - name: Make GHCR package public
+        continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH /user/packages/container/vinodeck-converter \
+            -f visibility=public >/dev/null
+          echo "Package visibility set to public."
+
+      - name: Verify anonymous image pull
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TOKEN="$(curl -fsS "https://ghcr.io/token?scope=repository:black-core-sec/vinodeck-converter:pull&service=ghcr.io" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
+          CODE="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/black-core-sec/vinodeck-converter/manifests/${VERSION}")"
+          echo "Anonymous manifest status: ${CODE}"
+          if [ "${CODE}" != "200" ]; then
+            echo "::warning::Образ опубликован, но недоступен без авторизации (HTTP ${CODE}). Сделайте пакет vinodeck-converter публичным в GitHub → Packages."
+          fi
+
+  release:
+    name: Publish GitHub Release
+    needs: [appimage, converter-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls -lh dist
           gh release create "${GITHUB_REF_NAME}" \
             dist/VinoDeck-*-x86_64.AppImage \
             dist/VinoDeck-*-x86_64.AppImage.sha256 \

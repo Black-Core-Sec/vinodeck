@@ -391,6 +391,7 @@
   "MTP uses a prediction head bundled with the model. DFlash and other strategies use a separate exported OpenVINO draft model folder.": "MTP использует голову предсказания, встроенную в модель. DFlash и другие стратегии используют отдельную экспортированную папку черновой модели OpenVINO.",
   "MTP — built-in Multi-Token Prediction head": "MTP — встроенная голова Multi-Token Prediction",
   "MTP: this model ships a built-in prediction head (openvino_mtp_model.xml). No extra draft model is needed; OVMS 2026.5+ runs it automatically.": "MTP: эта модель поставляется со встроенной головой предсказания (openvino_mtp_model.xml). Дополнительная черновая модель не нужна; OVMS 2026.5+ запускает её автоматически.",
+  "Make sure the image is published for this version of VinoDeck, or build it locally with containers/converter/build.sh and set it in Settings.": "Убедитесь, что образ опубликован для этой версии VinoDeck, или соберите его локально через containers/converter/build.sh и укажите в настройках.",
   "Managed OVMS server": "Управляемый сервер OVMS",
   "Managed container “{name}” is serving {n} model(s).": "Управляемый контейнер «{name}» обслуживает моделей: {n}.",
   "Max batched tokens": "Макс. токенов в пакете",
@@ -686,6 +687,7 @@
   "The API works. Use {url} in Open WebUI.": "API работает. Используйте {url} в Open WebUI.",
   "The NPU uses shared system RAM.": "NPU использует общую системную RAM.",
   "The catalog cache is already empty": "Кэш каталога уже пуст",
+  "The container image could not be found. Check the image name in Settings or your network connection.": "Образ контейнера не найден. Проверьте имя образа в настройках или подключение к сети.",
   "The container is running; models are still loading.": "Контейнер запущен; модели ещё загружаются.",
   "The container log is empty.": "Журнал контейнера пуст.",
   "The container stopped before the models became ready. {detail}": "Контейнер остановился до готовности моделей. {detail}",
@@ -839,6 +841,5 @@
   "≈{tokens} tokens": "≈{tokens} токенов",
   "✓ Answer in {seconds} s ({tokens} tokens): {answer}": "✓ Ответ за {seconds} с ({tokens} токенов): {answer}",
   "✓ {model} is ready": "✓ {model} готова",
-  "✗ {model} is unavailable": "✗ {model} недоступна",
-  "The container image could not be found. Check the image name in Settings or your network connection.": "Образ контейнера не найден. Проверьте имя образа в настройках или подключение к сети."
+  "✗ {model} is unavailable": "✗ {model} недоступна"
 }

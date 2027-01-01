@@ -445,9 +445,15 @@ class ConverterPage(BasePage):
             if t.cancelled():
                 raise RuntimeError(tr("Cancelled"))
             if rc != 0:
+                raw = tail[-1] if tail else ""
                 friendly = friendly_docker_error("\n".join(tail))
-                raise RuntimeError(friendly if friendly != tr("Docker command failed.") else
-                                   (tail[-1] if tail else friendly))
+                if friendly == tr("Docker command failed."):
+                    message = raw or friendly
+                elif raw and raw not in friendly:
+                    message = f"{friendly} ({raw})"
+                else:
+                    message = friendly
+                raise RuntimeError(message)
             return True
 
         task = Task("converter-image-pull", job)
@@ -560,9 +566,11 @@ class ConverterPage(BasePage):
                 self.window.log(tr("Converter image pulled"), "ok")
             else:
                 error = task.error or tr("Could not pull the converter image")
+                hint = tr("Make sure the image is published for this version of VinoDeck, or build it "
+                          "locally with containers/converter/build.sh and set it in Settings.")
                 self.image_badge.set(tr("Pull failed"), "red")
                 self.image_badge.show()
-                self.image_status.setText(error)
+                self.image_status.setText(f"{error}\n{hint}")
                 self.window.toast(error)
             return
         if task.title != "convert-model":
