@@ -97,6 +97,32 @@ def test_server_page_with_local_models(window, qapp, isolated_env):
     assert paths == {"OpenVINO/Qwen3-0.6B-int4-ov", "org/encoder"}
 
 
+def test_server_deployment_row_controls_align_with_first_line(window, qapp, isolated_env):
+    models = isolated_env / "models"
+    folder = models / "OpenVINO" / "llm-row"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text(
+        'node {\n  calculator: "HttpLLMCalculator"\n  node_options: {\n'
+        '    [type.googleapis.com / mediapipe.LLMCalculatorOptions]: {\n'
+        '      models_path: "./",\n      device: "CPU",\n    }\n  }\n}\n', encoding="utf-8")
+    window.settings.add_row("OpenVINO/llm-row", "CPU")
+    page = window.pages["server"]
+    page.refresh_local_models()
+    window.show_page("server")
+    _wait(qapp, 150)
+
+    widget = page.row_widgets[0]
+    frame = widget["frame"]
+
+    def center_y(child) -> int:
+        return child.mapTo(frame, child.rect().center()).y()
+
+    first_line = center_y(widget["model_combo"])
+    for key in ("accel_combo", "options_btn", "remove_btn"):
+        assert abs(center_y(widget[key]) - first_line) <= 3, key
+    assert center_y(widget["sublabel"]) > first_line + 4
+
+
 def test_catalog_page_filters(window, qapp):
     page = window.pages["catalog"]
     window.show_page("catalog")

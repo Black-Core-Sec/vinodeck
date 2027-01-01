@@ -397,13 +397,18 @@ class ServerPage(BasePage):
         left.addWidget(sublabel)
         layout.addLayout(left, 1)
 
+        # Keep the controls on the first line (same level as the model and alias); only the
+        # left column has a second line with the model summary.
+        controls = QHBoxLayout()
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(10)
         accel_combo = QComboBox()
         accel_combo.setMinimumWidth(208)
         for mode, label in mode_choices(self.hardware):
             accel_combo.addItem(label, mode)
         accel_index = accel_combo.findData(row["mode"])
         accel_combo.setCurrentIndex(accel_index if accel_index >= 0 else accel_combo.count() - 1)
-        layout.addWidget(accel_combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        controls.addWidget(accel_combo, 0, Qt.AlignmentFlag.AlignVCenter)
 
         btn_options = IconButton(tr("OpenVINO options"), "sliders",
                                  slot=lambda _checked=False, p=row["path"]: self.edit_options(p))
@@ -412,15 +417,21 @@ class ServerPage(BasePage):
         btn_options.setToolTip(
             tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
             else tr("Generation options are available for LLM and VLM models."))
-        layout.addWidget(btn_options, 0, Qt.AlignmentFlag.AlignVCenter)
+        controls.addWidget(btn_options, 0, Qt.AlignmentFlag.AlignVCenter)
 
         btn_remove = IconButton(tr("Remove from deployment"), "trash", slot=lambda: self.remove_row(row["path"]))
-        layout.addWidget(btn_remove, 0, Qt.AlignmentFlag.AlignVCenter)
+        controls.addWidget(btn_remove, 0, Qt.AlignmentFlag.AlignVCenter)
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        right.addLayout(controls)
+        right.addStretch(1)
+        layout.addLayout(right, 0)
 
         widget = {
             "frame": frame, "row": row, "model_combo": model_combo, "accel_combo": accel_combo,
             "sublabel": sublabel, "planned": planned_names, "options_btn": btn_options,
-            "alias_edit": alias_edit,
+            "alias_edit": alias_edit, "remove_btn": btn_remove,
         }
         model_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_model_changed(w))
         accel_combo.currentIndexChanged.connect(lambda _i, w=widget: self._on_mode_changed(w))
