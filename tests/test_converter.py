@@ -417,6 +417,20 @@ class TestJobsAndRequests:
         settings.save()
         assert Settings.load().converter_image == "registry.example/conv:local"
 
+    def test_converter_image_follows_app_version(self, tmp_path):
+        state = tmp_path / "state.json"
+        state.write_text(json.dumps({
+            "converter_image": "ghcr.io/black-core-sec/vinodeck-converter:1.5.0",
+        }), encoding="utf-8")
+        loaded = Settings.load(state)
+        assert loaded.converter_image == config.DEFAULT_CONVERTER_IMAGE
+        loaded.save(state)
+        assert json.loads(state.read_text(encoding="utf-8"))["converter_image"] == ""
+        # The latest tag and custom images are explicit choices and stay saved.
+        for image in (f"{config.CONVERTER_IMAGE_REPOSITORY}:latest", "registry.example/conv:local"):
+            state.write_text(json.dumps({"converter_image": image}), encoding="utf-8")
+            assert Settings.load(state).converter_image == image
+
 
 class TestRunConversion:
     def _job(self, tmp_path):

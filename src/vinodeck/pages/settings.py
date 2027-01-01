@@ -146,7 +146,10 @@ class SettingsPage(BasePage):
         conv_row.setSpacing(8)
         self.converter_image_combo = QComboBox()
         self.converter_image_combo.setEditable(True)
-        self.converter_image_combo.addItems([config.DEFAULT_CONVERTER_IMAGE])
+        self.converter_image_combo.addItems([
+            config.DEFAULT_CONVERTER_IMAGE,
+            f"{config.CONVERTER_IMAGE_REPOSITORY}:latest",
+        ])
         self.converter_image_combo.setCurrentText(self.settings.converter_image)
         self.converter_image_combo.setMinimumWidth(360)
         conv_line = self.converter_image_combo.lineEdit()
@@ -159,6 +162,12 @@ class SettingsPage(BasePage):
                                           slot=lambda: self.window.show_page("converter"), icon_size=14)
         conv_row.addWidget(self.btn_converter_go)
         converter_card.body.addLayout(conv_row)
+        conv_note = make_label(
+            tr("By default the image tag follows the VinoDeck version (currently {version}). "
+               "Choose latest or type a local build or mirror.").format(version=__version__),
+            "faint", wrap=True)
+        conv_note.setStyleSheet("font-size: 11px;")
+        converter_card.body.addWidget(conv_note)
         self.layout_root.addWidget(converter_card)
 
         # --- server defaults -------------------------------------------------

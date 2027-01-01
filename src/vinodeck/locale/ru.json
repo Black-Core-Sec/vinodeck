@@ -50,6 +50,7 @@
   "Browse": "Выбрать…",
   "Browse GGUF…": "Выбрать GGUF…",
   "Browse folder…": "Выбрать папку…",
+  "By default the image tag follows the VinoDeck version (currently {version}). Choose latest or type a local build or mirror.": "По умолчанию тег образа соответствует версии VinoDeck (сейчас {version}). Выберите latest или укажите локальную сборку либо зеркало.",
   "CAPABILITIES": "ВОЗМОЖНОСТИ",
   "CATEGORY": "КАТЕГОРИЯ",
   "CONSOLE": "КОНСОЛЬ",

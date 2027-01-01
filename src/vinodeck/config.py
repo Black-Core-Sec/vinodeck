@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -12,7 +13,15 @@ from .model_options import compact_model_options, normalize_model_options
 from .models import sanitize_alias
 
 DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
-DEFAULT_CONVERTER_IMAGE = f"ghcr.io/black-core-sec/vinodeck-converter:{__version__}"
+CONVERTER_IMAGE_REPOSITORY = "ghcr.io/black-core-sec/vinodeck-converter"
+DEFAULT_CONVERTER_IMAGE = f"{CONVERTER_IMAGE_REPOSITORY}:{__version__}"
+_CONVERTER_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def is_official_converter_image(value: str) -> bool:
+    """True for an official converter image pinned to a numeric VinoDeck version tag."""
+    prefix = CONVERTER_IMAGE_REPOSITORY + ":"
+    return value.startswith(prefix) and bool(_CONVERTER_VERSION_RE.match(value[len(prefix):]))
 DEFAULT_PORT = 8000
 API_PREFIX = "/v1"  # OpenAI-compatible API prefix exposed by OVMS (also accepts /v3)
 CONTAINER_NAME = "vinodeck-server"
@@ -93,12 +102,25 @@ class Settings:
     localhost_only: bool = True
     verbose: bool = False
     image: str = DEFAULT_IMAGE
-    converter_image: str = DEFAULT_CONVERTER_IMAGE
+    converter_image_custom: str = ""
     models_dir: str = field(default_factory=default_models_dir)
     rows: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.normalize()
+
+    @property
+    def converter_image(self) -> str:
+        """Effective converter image; an empty override follows the VinoDeck version."""
+        return self.converter_image_custom or DEFAULT_CONVERTER_IMAGE
+
+    @converter_image.setter
+    def converter_image(self, value: str) -> None:
+        value = (value or "").strip()
+        if not value or value == DEFAULT_CONVERTER_IMAGE or is_official_converter_image(value):
+            self.converter_image_custom = ""
+        else:
+            self.converter_image_custom = value
 
     def normalize(self) -> None:
         if self.theme not in ("system", "light", "dark"):
@@ -114,7 +136,13 @@ class Settings:
         self.localhost_only = bool(self.localhost_only)
         self.verbose = bool(self.verbose)
         self.image = (self.image or DEFAULT_IMAGE).strip() or DEFAULT_IMAGE
-        self.converter_image = (self.converter_image or DEFAULT_CONVERTER_IMAGE).strip() or DEFAULT_CONVERTER_IMAGE
+        custom = (self.converter_image_custom or "").strip()
+        # Official versioned tags were previously saved as defaults; drop them so an
+        # application update switches to the matching converter image automatically.
+        if not custom or custom == DEFAULT_CONVERTER_IMAGE or is_official_converter_image(custom):
+            self.converter_image_custom = ""
+        else:
+            self.converter_image_custom = custom
         self.models_dir = os.path.abspath(os.path.expanduser(str(self.models_dir or default_models_dir())))
         rows: list[dict] = []
         seen: set[str] = set()
@@ -139,7 +167,10 @@ class Settings:
         self.rows = rows
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        custom = data.pop("converter_image_custom", "")
+        data["converter_image"] = custom
+        return data
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Settings":
@@ -147,6 +178,9 @@ class Settings:
             return cls()
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         data = {k: v for k, v in raw.items() if k in known}
+        stored_converter = raw.get("converter_image")
+        if isinstance(stored_converter, str) and stored_converter.strip():
+            data["converter_image_custom"] = stored_converter
         # An empty stored models_dir means "use the default", which may have moved since.
         if not data.get("models_dir"):
             data.pop("models_dir", None)

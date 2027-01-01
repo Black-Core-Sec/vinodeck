@@ -396,6 +396,8 @@ def test_converter_page_flow(window, qapp, isolated_env, monkeypatch):
 def test_converter_settings_image_override(window, qapp, monkeypatch):
     settings_page = window.pages["settings"]
     converter_page = window.pages["converter"]
+    assert settings_page.converter_image_combo.itemText(0) == window.settings.converter_image
+    assert settings_page.converter_image_combo.itemText(1).endswith(":latest")
     converter_page.image_available = True
     checks: list[bool] = []
     monkeypatch.setattr(converter_page, "check_image", lambda: checks.append(True))

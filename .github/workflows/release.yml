@@ -138,6 +138,7 @@ jobs:
         run: |
           ls -lh dist
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             dist/VinoDeck-*-x86_64.AppImage \
             dist/VinoDeck-*-x86_64.AppImage.sha256 \
             --title "VinoDeck ${GITHUB_REF_NAME#v}" \
