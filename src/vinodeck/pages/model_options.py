@@ -9,9 +9,9 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, 
 
 from ..capabilities import detect_draft_strategy
 from ..i18n import tr
-from ..model_options import (DEFAULT_MODEL_OPTIONS, DRAFT_DEVICES, KV_CACHE_PRECISIONS, PIPELINE_TYPES,
-                             REASONING_PARSERS, TOOL_PARSERS, compact_model_options, draft_folder_ready,
-                             has_mtp_head, normalize_model_options)
+from ..model_options import (BATCHED_TOKEN_PRESETS, DEFAULT_MAX_NUM_BATCHED_TOKENS, DEFAULT_MODEL_OPTIONS,
+                             DRAFT_DEVICES, KV_CACHE_PRECISIONS, PIPELINE_TYPES, REASONING_PARSERS, TOOL_PARSERS,
+                             compact_model_options, draft_folder_ready, has_mtp_head, normalize_model_options)
 from ..models import is_within
 from ..widgets import AppButton, ToggleRow, apply_theme_tree, capability_badges_widget, make_label
 from .base import divider
@@ -138,10 +138,17 @@ class ModelOptionsDialog(QDialog):
         kv_layout.addWidget(self._row(
             tr("Max concurrent sequences"),
             tr("Maximum number of sequences processed together in one batch."), self.max_seqs_spin))
-        self.batched_spin = self._spin(0, 65536, tr("Auto (256)"))
+        self.batched_combo = QComboBox()
+        self.batched_combo.setMinimumWidth(140)
+        for value in BATCHED_TOKEN_PRESETS:
+            label = (tr("{n} (default)").format(n=value) if value == DEFAULT_MAX_NUM_BATCHED_TOKENS
+                     else str(value))
+            self.batched_combo.addItem(label, value)
         kv_layout.addWidget(self._row(
             tr("Max batched tokens"),
-            tr("Maximum number of tokens processed in one scheduler iteration."), self.batched_spin))
+            tr("Maximum number of tokens processed in one scheduler iteration. Must cover the longest prompt: "
+               "coding agents often send 10k+ tokens, while the raw OVMS default is only 256."),
+            self.batched_combo))
         self.cache_spin = self._spin(0, 1024, tr("Dynamic"))
         self.cache_spin.setSuffix(" GB")
         kv_layout.addWidget(self._row(
@@ -290,7 +297,10 @@ class ModelOptionsDialog(QDialog):
         self.toggle_prefix.set_checked_silent(options["prefix_caching"])
         self.toggle_split.set_checked_silent(options["dynamic_split_fuse"])
         self.max_seqs_spin.setValue(int(options["max_num_seqs"]))
-        self.batched_spin.setValue(int(options["max_num_batched_tokens"]))
+        batched = int(options["max_num_batched_tokens"])
+        if self.batched_combo.findData(batched) < 0:
+            self.batched_combo.addItem(str(batched), batched)
+        self._select(self.batched_combo, batched)
         self.cache_spin.setValue(int(options["cache_size"]))
         self._select(self.reasoning_combo, options["reasoning_parser"])
         self._select(self.tool_combo, options["tool_parser"])
@@ -348,7 +358,7 @@ class ModelOptionsDialog(QDialog):
             "prefix_caching": self.toggle_prefix.isChecked(),
             "dynamic_split_fuse": self.toggle_split.isChecked(),
             "max_num_seqs": self.max_seqs_spin.value(),
-            "max_num_batched_tokens": self.batched_spin.value(),
+            "max_num_batched_tokens": int(self.batched_combo.currentData() or DEFAULT_MAX_NUM_BATCHED_TOKENS),
             "cache_size": self.cache_spin.value(),
             "reasoning_parser": self.reasoning_combo.currentData(),
             "tool_parser": self.tool_combo.currentData(),

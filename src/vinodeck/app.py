@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vinodeck", description=f"{APP_NAME} — a desktop GUI for OpenVINO Model "
                                                                    "Server in Docker.")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
-    parser.add_argument("--page", choices=("server", "catalog", "library", "playground", "settings"),
+    parser.add_argument("--page", choices=("server", "catalog", "library", "converter", "playground", "settings"),
                         help="page to open on start")
     parser.add_argument("--debug", action="store_true", help="print console messages to stderr")
     return parser

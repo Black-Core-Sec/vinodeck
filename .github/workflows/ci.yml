@@ -60,8 +60,9 @@ jobs:
 
       - name: Check shell scripts
         run: |
-          bash -n run.sh packaging/build-appimage.sh
+          bash -n run.sh packaging/build-appimage.sh containers/converter/build.sh
           test -x run.sh && test -x packaging/build-appimage.sh && test -x packaging/AppRun
+          test -x containers/converter/build.sh
 
       - name: Check version consistency (tag-less)
         run: python tools/bump_version.py patch --dry-run

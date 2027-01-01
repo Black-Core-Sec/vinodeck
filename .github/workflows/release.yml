@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -43,6 +44,16 @@ jobs:
 
       - name: Build AppImage
         run: bash packaging/build-appimage.sh
+
+      - name: Build and publish converter image
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          IMAGE="ghcr.io/black-core-sec/vinodeck-converter:${VERSION}"
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker build --pull -f containers/converter/Dockerfile -t "${IMAGE}" .
+          docker push "${IMAGE}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish GitHub Release
         env:

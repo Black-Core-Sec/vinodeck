@@ -51,7 +51,7 @@ cat > "$APPDIR/usr/share/metainfo/vinodeck.appdata.xml" <<XML
        OpenAI-compatible endpoint — all from one dark cockpit. Local AI, docked.</p>
   </description>
   <launchable type="desktop-id">vinodeck.desktop</launchable>
-  <releases><release version="${VERSION}" date="2026-12-31"/></releases>
+  <releases><release version="${VERSION}" date="2027-01-01"/></releases>
 </component>
 XML
 

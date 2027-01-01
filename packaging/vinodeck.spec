@@ -12,7 +12,7 @@ a = Analysis(
         (str(ROOT / "src" / "vinodeck" / "locale"), "vinodeck/locale"),
     ],
     hiddenimports=["vinodeck.pages.server", "vinodeck.pages.catalog", "vinodeck.pages.library",
-                   "vinodeck.pages.playground", "vinodeck.pages.settings"],
+                   "vinodeck.pages.playground", "vinodeck.pages.converter", "vinodeck.pages.settings"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

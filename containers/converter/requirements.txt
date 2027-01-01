@@ -1,0 +1,23 @@
+# Pinned conversion stack for the VinoDeck converter image.
+# PyTorch is CPU-only and is resolved from the PyTorch CPU index (see Dockerfile).
+torch==2.15.0+cpu
+torchvision==0.29.1+cpu
+
+optimum-intel[openvino]==2.4.1
+optimum==2.3.1
+transformers==5.15.1
+tokenizers==0.22.2
+accelerate==1.16.0
+diffusers==0.41.0
+safetensors==0.8.0
+pillow==13.0.0
+huggingface_hub==1.33.0
+hf-xet==1.8.2
+sentencepiece==0.2.3
+protobuf==7.37.1
+gguf==0.19.0
+
+openvino==2026.5.1
+openvino-tokenizers==2026.5.1.0
+nncf==3.5.0
+numpy==2.5.5

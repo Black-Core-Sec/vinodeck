@@ -63,8 +63,10 @@ class TestVersionSourceOfTruth:
         release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         assert "tags: [\"v*\"]" in release and "gh release create" in release
         assert "packaging/build-appimage.sh" in release
+        assert "containers/converter/Dockerfile" in release
+        assert "ghcr.io/black-core-sec/vinodeck-converter" in release
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        assert "pytest" in ci
+        assert "pytest" in ci and "containers/converter/build.sh" in ci
 
 
 class TestNextVersion:

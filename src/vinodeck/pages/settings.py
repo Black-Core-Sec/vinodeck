@@ -137,6 +137,30 @@ class SettingsPage(BasePage):
         image_card.body.addWidget(self.image_status)
         self.layout_root.addWidget(image_card)
 
+        # --- converter image -------------------------------------------------
+        converter_card = Card(tr("Converter image"),
+                              tr("Separate image used by the Converter page. It bundles optimum-cli, OpenVINO "
+                                 "and CPU PyTorch so the rest of VinoDeck stays small. Change it to use a local "
+                                 "build or a mirror."))
+        conv_row = QHBoxLayout()
+        conv_row.setSpacing(8)
+        self.converter_image_combo = QComboBox()
+        self.converter_image_combo.setEditable(True)
+        self.converter_image_combo.addItems([config.DEFAULT_CONVERTER_IMAGE])
+        self.converter_image_combo.setCurrentText(self.settings.converter_image)
+        self.converter_image_combo.setMinimumWidth(360)
+        conv_line = self.converter_image_combo.lineEdit()
+        if conv_line is not None:
+            conv_line.setObjectName("pathInput")
+            conv_line.editingFinished.connect(self._on_converter_image_edited)
+        self.converter_image_combo.activated.connect(lambda _i: self._on_converter_image_edited())
+        conv_row.addWidget(self.converter_image_combo, 1)
+        self.btn_converter_go = AppButton(tr("Open converter"), "secondary", "wand",
+                                          slot=lambda: self.window.show_page("converter"), icon_size=14)
+        conv_row.addWidget(self.btn_converter_go)
+        converter_card.body.addLayout(conv_row)
+        self.layout_root.addWidget(converter_card)
+
         # --- server defaults -------------------------------------------------
         defaults = Card(tr("Server defaults"),
                         tr("Network and logging options stored with your deployment. If the server is running, "
@@ -379,6 +403,21 @@ class SettingsPage(BasePage):
         self.window.toast(tr("Image updated"))
         if self.rt and self.rt.ready:
             self.check_image()
+
+    def _on_converter_image_edited(self) -> None:
+        value = self.converter_image_combo.currentText().strip()
+        if not value:
+            self.converter_image_combo.setCurrentText(self.settings.converter_image)
+            return
+        if value == self.settings.converter_image:
+            return
+        self.settings.converter_image = value
+        self.settings.save()
+        converter = self.window.pages.get("converter")
+        if converter is not None:
+            converter.image_available = None
+            converter.check_image()
+        self.window.toast(tr("Converter image updated"))
 
     def check_image(self) -> None:
         if not (self.rt and self.rt.ready):

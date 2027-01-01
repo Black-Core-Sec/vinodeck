@@ -380,6 +380,9 @@ class CatalogPage(BasePage):
         h_layout.addWidget(self.btn_refresh, 0, Qt.AlignmentFlag.AlignTop)
         self.btn_custom = AppButton(tr("Custom repository"), "secondary", "download", slot=self.custom_repo, icon_size=15)
         h_layout.addWidget(self.btn_custom, 0, Qt.AlignmentFlag.AlignTop)
+        self.btn_convert = AppButton(tr("Convert model"), "secondary", "wand",
+                                     slot=lambda: self.window.show_page("converter"), icon_size=15)
+        h_layout.addWidget(self.btn_convert, 0, Qt.AlignmentFlag.AlignTop)
         self.layout_root.addWidget(header)
 
         # --- downloads -------------------------------------------------------

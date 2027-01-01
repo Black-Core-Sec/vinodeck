@@ -64,7 +64,9 @@
   быть `openvino_model.xml`); OVMS сам определяет стратегию по файлам. Для черновой модели можно указать отдельное
   устройство (`CPU`, `GPU`, `NPU`).
 - **KV-кэш и пакетная обработка** — точность `u8` / `u4`, кэширование префиксов, `dynamic_split_fuse`,
-  `max_num_seqs`, `max_num_batched_tokens`, фиксированный размер KV-кэша.
+  `max_num_seqs`, `max_num_batched_tokens` и фиксированный размер KV-кэша. `max_num_batched_tokens` выбирается
+  из выпадающего списка из 10 значений от `8192` до `81920` с шагом `8192` (по умолчанию **32768**) — этого достаточно для длинных
+  системных промптов coding-агентов (OpenCode и др.); сырой лимит OVMS по умолчанию — всего 256 токенов.
 - **Рассуждения и инструменты** — парсеры reasoning (`qwen3`, `gemma4`, `gptoss`, `onyx`, `minicpm5`, `lfm2`,
   `devstral`) и tool-calling (`llama3`, `hermes3`, `phi4`, `mistral`, `qwen3coder` и др.), управляемая генерация
   вызовов инструментов.
@@ -107,6 +109,39 @@
 - Каталог кэшируется на 6 часов; при лимитах Hugging Face используется сохранённый кэш. Для приватных/закрытых
   моделей достаточно задать `HF_TOKEN` в окружении перед запуском приложения.
 
+### Конвертер моделей
+
+Страница **«Конвертер»** превращает обычные модели в OpenVINO IR для OVMS. Инструменты преобразования
+(`optimum-cli`, OpenVINO, Transformers и CPU PyTorch) живут в отдельном образе
+`ghcr.io/black-core-sec/vinodeck-converter:<версия>` и не входят ни в AppImage, ни в образ OVMS.
+
+- **Источники:** локальная папка с HF-моделью (`config.json`), локальный `.gguf`, репозиторий Hugging Face по
+  ссылке или `org/model` (с ревизией `@branch` и подпапкой `/tree/<revision>/<subfolder>`), прямая ссылка на
+  GGUF-файл в Hugging Face и репозиторий HF с GGUF-файлами. Если в репозитории несколько GGUF, укажите нужный файл.
+- **Результат:** папка `models/OpenVINO/<имя>-ov` с OpenVINO IR, токенизатором и метаданными
+  `vinodeck_conversion.json`. Публикация атомарная: сборка идёт в скрытой `.vinodeck-tmp`, существующие модели
+  никогда не перезаписываются.
+- **Параметры:** задача определяется автоматически (`optimum-cli` по метаданным) или выбирается вручную; формат
+  весов по умолчанию — **INT4** (также INT8, FP16, BF16, FP32), для INT4/INT8 доступны размер группы и доля INT4.
+  Рекомендуется INT4 для чат-моделей, INT8/FP16 — если модель не поддерживает INT4. Модели без safetensors с
+  весами `.bin`/`.pt` по умолчанию отклоняются; для доверенных старых моделей можно явно включить переключатель
+  **«Разрешить веса pickle»**, но файлы pickle могут выполнять произвольный код.
+- **GGUF:** поддерживаются текстовые LLM-архитектуры, которые умеет загружать Transformers. GGUF распаковывается
+  в FP16 HF-папку и повторно квантуется выбранным форматом, поэтому точность может отличаться от исходного
+  квантования — интерфейс и журнал об этом предупреждают. VLM/мультимодальные GGUF, неизвестные архитектуры и
+  файлы без метаданных токенизатора отклоняются с понятной ошибкой; для них используйте исходный репозиторий HF.
+- **Запуск и безопасность:** образ скачивается по требованию кнопкой **«Подготовить конвертер»**; первый pull
+  большой, потому что содержит PyTorch CPU. Свой образ или зеркало задаются в **Настройках** → «Образ конвертера».
+  Локальный источник монтируется только для чтения, локальные задачи запускаются с `--network none`,
+  `trust_remote_code` отключён, `HF_TOKEN` передаётся в контейнер только как имя переменной окружения, веса
+  сохраняются в safetensors. Если для выбранной задачи OVMS нужен OpenVINO-токенизатор или детокенизатор, а
+  `optimum-cli` не смог их построить, конвертация завершается понятной ошибкой, а не создаёт заведомо нерабочую
+  модель. В образ не входит `torchaudio`: Speech-to-Text и Text-to-Speech экспортируются через Transformers, но
+  модели, которым `torchaudio` нужен для загрузки аудио-компонентов, могут не преобразоваться. Прогресс, журнал,
+  отмена и история задач хранятся в `~/.local/share/vinodeck/conversions/`; перед стартом проверяется свободное
+  место и выводится предупреждение, если сервер уже запущен. После завершения модель можно открыть в папке или
+  сразу добавить в развёртывание.
+
 ### Локальная библиотека
 
 - Все модели в папке моделей (`~/models` по умолчанию): размеры, категория, точность, API ID, файлы, дата изменения,
@@ -145,25 +180,25 @@
 ## Быстрый старт
 
 Готовый AppImage приложен к релизу: **[Releases → последний релиз](https://github.com/Black-Core-Sec/vinodeck/releases/latest)**
-(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.4.0 — `VinoDeck-1.4.0-x86_64.AppImage`).
+(`VinoDeck-<версия>-x86_64.AppImage`, ≈ 75 МБ, и файл `.sha256` рядом; для 1.5.0 — `VinoDeck-1.5.0-x86_64.AppImage`).
 Скачайте его или возьмите локальную сборку из `dist/`:
 
 ```bash
-sha256sum -c VinoDeck-1.4.0-x86_64.AppImage.sha256   # при желании проверьте целостность
-chmod +x VinoDeck-1.4.0-x86_64.AppImage
-./VinoDeck-1.4.0-x86_64.AppImage
+sha256sum -c VinoDeck-1.5.0-x86_64.AppImage.sha256   # при желании проверьте целостность
+chmod +x VinoDeck-1.5.0-x86_64.AppImage
+./VinoDeck-1.5.0-x86_64.AppImage
 ```
 
 Для запуска AppImage в Manjaro нужен FUSE 2 (`sudo pacman -S fuse2`). Если FUSE нет или он недоступен, запустите
 AppImage в режиме распаковки — приложению это не мешает:
 
 ```bash
-./VinoDeck-1.4.0-x86_64.AppImage --appimage-extract-and-run
+./VinoDeck-1.5.0-x86_64.AppImage --appimage-extract-and-run
 # или
-APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.4.0-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.5.0-x86_64.AppImage
 ```
 
-Полезные параметры: `--version` (показать версию), `--page server|catalog|library|playground|settings` (открыть
+Полезные параметры: `--version` (показать версию), `--page server|catalog|library|converter|playground|settings` (открыть
 раздел при старте), `--debug` (дублировать консоль приложения в stderr).
 
 Первый сценарий работы:
@@ -178,12 +213,16 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./VinoDeck-1.4.0-x86_64.AppImage
    **Запустить сервер** меняется на **Перезапустить сервер** — нажмите её, чтобы применить новый API ID.
 4. Когда статус станет «Работает», откройте **Песочницу** и напишите сообщение. Или нажмите **Проверить API** на
    странице сервера, чтобы увидеть готовые адреса и примеры для Open WebUI и `curl`.
+5. Для coding-агентов (OpenCode, Cline, Roo Code и др.) укажите в их конфигурации `baseURL`
+   `http://127.0.0.1:8000/v1` и API ID/алиас модели. Если агент отклоняет длинный промпт с ошибкой
+   `Input length exceeds pipeline capabilities`, откройте **Параметры OpenVINO** → **KV cache and batching** →
+   **Max batched tokens** и убедитесь, что выбрано значение не меньше длины промпта (по умолчанию — `32768`).
 
 Чтобы закрепить приложение в меню рабочего стола, можно распаковать AppImage и поставить ярлык:
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/512x512/apps
-./VinoDeck-1.4.0-x86_64.AppImage --appimage-extract
+./VinoDeck-1.5.0-x86_64.AppImage --appimage-extract
 install -m 755 squashfs-root/AppRun ~/.local/bin/vinodeck   # AppRun сам находит соседние файлы
 cp squashfs-root/vinodeck.png ~/.local/share/icons/hicolor/512x512/apps/vinodeck.png
 cp squashfs-root/vinodeck.desktop ~/.local/share/applications/vinodeck.desktop
@@ -223,26 +262,30 @@ docker run --rm hello-world
   патчит `target_device` у IR-моделей или готовит symlink-представление и запускает `ovms --configure` для
   чекпоинтов. Имя модели в `config.json` (оно же API ID) берётся из имени папки; если в строке модели задан
   алиас, используется он — например, `llm_model` остаётся неизменным при переключении с одной LLM на другую.
+  В `LLMCalculatorOptions` также записывается `max_num_batched_tokens` (по умолчанию `32768`, если не выбрано
+  другое значение), чтобы OVMS не ограничивал входящие запросы своим дефолтом в 256 токенов.
   В контейнер монтируются две папки: модели — в `/models`, развёртывание — в `/deployment` (оба монтирования с
   суффиксом `:z` для SELinux-систем).
 - **Контейнер.** Имя управляемого контейнера — `vinodeck-server`, метки `vinodeck.managed=true`,
   `vinodeck.role=server`. Наружу публикуется только REST-порт (по умолчанию `8000`); при включённом «Только
-  localhost» он привязан к `127.0.0.1`. Загрузка моделей идёт одноразовыми контейнерами `vinodeck-pull-*`.
+  localhost» он привязан к `127.0.0.1`. Загрузка моделей идёт одноразовыми контейнерами `vinodeck-pull-*`, а
+  конвертация — одноразовыми `vinodeck-converter-*` из отдельного образа с `optimum-cli` и OpenVINO.
 - **API.** Используется стандартный префикс OpenAI `/v1` (OVMS также принимает устаревший `/v3`):
   `GET /v1/models`, `POST /v1/chat/completions`
   (SSE-поток, при необходимости с `stream_options.include_usage`), `POST /v1/embeddings`,
   `POST /v1/images/generations` для генерации изображений, а также `GET /v2/models/<name>/ready` для проверки
   готовности. Ключ API не требуется.
-- **Данные.** Настройки — `~/.config/vinodeck/state.json`, кэш каталога и размеров — `~/.cache/vinodeck/`,
-  развёртывание — `~/.local/share/vinodeck/deployment/`. Все пути учитывают `XDG_*` и могут быть переопределены
-  переменными окружения (см. ниже).
+- **Данные.** Настройки — `~/.config/vinodeck/state.json`, кэш каталога, размеров и конвертера —
+  `~/.cache/vinodeck/`, развёртывание — `~/.local/share/vinodeck/deployment/`, задачи конвертера —
+  `~/.local/share/vinodeck/conversions/`. Все пути учитывают `XDG_*` и могут быть переопределены переменными
+  окружения (см. ниже).
 
 ## Релизы и версионирование
 
 - **Версии** следуют [Semantic Versioning](https://semver.org/lang/ru/) (`MAJOR.MINOR.PATCH`), история изменений —
-  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.4.0**.
+  в [CHANGELOG.md](CHANGELOG.md) в формате Keep a Changelog. Текущая версия — **1.5.0**.
 - **Единственный источник версии** — `__version__` в `src/vinodeck/__init__.py`; `pyproject.toml` читает его
-  динамически, `vinodeck --version` печатает «VinoDeck 1.4.0». Тест `tests/test_versioning.py` проверяет, что это
+  динамически, `vinodeck --version` печатает «VinoDeck 1.5.0». Тест `tests/test_versioning.py` проверяет, что это
   корректный SemVer и что в `CHANGELOG.md` есть раздел для текущей версии.
 - **Выпуск новой версии:**
 
@@ -253,7 +296,7 @@ docker run --rm hello-world
   git push --follow-tags origin main
   ```
 
-  Либо коротко: `make release VERSION=1.4.0 && git push --follow-tags origin main`.
+  Либо коротко: `make release VERSION=1.5.0 && git push --follow-tags origin main`.
 - **GitHub Actions:**
   - [`ci.yml`](.github/workflows/ci.yml) — на каждый push в `main` и pull request: тесты на Python 3.12 и 3.13
     (offscreen Qt), проверка синтаксиса Python/shell и версии пакета;
@@ -292,7 +335,9 @@ VinoDeck показывает готовые адреса в карточке **
 - **API-ключ:** любой непустой (например, `0` или `ovms`), OVMS его не проверяет.
 - **Имена моделей:** API ID из карточки Endpoint / списка моделей (например, `Qwen3-0.6B-int4`). Если для
   модели задан алиас (например, `llm_model`), используется он и остаётся тем же при смене модели в
-  развёртывании — клиентам достаточно указать `"model": "llm_model"`.
+  развёртывании — клиентам достаточно указать `"model": "llm_model"`. Если запросы отклоняются с
+  `Input length exceeds pipeline capabilities: N > 256`, увеличьте `max_num_batched_tokens` в **Параметры
+  OpenVINO** → **KV cache and batching** (по умолчанию уже `32768`) и перезапустите сервер.
 
 Примеры `curl`:
 
@@ -373,13 +418,25 @@ PYINSTALLER=/tmp/vinodeck-build-venv/bin/pyinstaller \
 `APPIMAGE_EXTRACT_AND_RUN=1`, поэтому FUSE на машине сборки не требуется. Внутрь AppImage попадают Python,
 PySide6 (Qt Core/Gui/Widgets/Svg), requests, локализация `ru.json`, шрифты Inter и JetBrains Mono, иконки.
 
+Образ конвертера собирается отдельно из `containers/converter/Dockerfile` (нужен Docker и сеть для загрузки
+Python-зависимостей):
+
+```bash
+containers/converter/build.sh
+# или с собственным тегом:
+containers/converter/build.sh registry.example/vinodeck-converter:dev
+```
+
+Релизный workflow публикует по тегу `v*` и AppImage, и образ
+`ghcr.io/black-core-sec/vinodeck-converter:<версия>`.
+
 ## Тесты
 
 ```bash
 python -m pytest tests
 ```
 
-Набор из 183 тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
+Набор тестов работает полностью офлайн (GUI — в `QT_QPA_PLATFORM=offscreen`, каждый тест получает
 временные каталоги настроек/кэша/данных):
 
 - `tests/test_core.py` — настройки и их нормализация, таксономия моделей, сканирование библиотеки и поиск уже
@@ -394,9 +451,13 @@ python -m pytest tests
   UTF-8 без charset, `extra_body` для спекулятивного декодирования, `stream_options.include_usage`, TTFT и оценка
   токенов по чанкам, агрегация теста скорости, генерация изображений (`b64_json`, параметры запроса и ошибки),
   отмена, эмбеддинги, ошибки, ожидание готовности;
+- `tests/test_converter.py` — разбор и валидация источников (папка, GGUF, ссылки и ID Hugging Face), имена и
+  планы конвертации, сохранение задач и запросов, проверка свободного места, запуск конвертера с подменённым
+  runtime (успех, ошибка, отмена, запрет перезаписи), команда Docker-контейнера и вспомогательные функции
+  wrapper-скрипта (выбор задачи, проверка метаданных GGUF, предупреждение о повторном квантовании, HF-источники);
 - `tests/test_i18n.py` — полнота русского каталога (каждая строка `tr(...)` переведена, плейсхолдеры совпадают),
   переключение языка;
-- `tests/test_gui.py` — дымовые тесты интерфейса: все пять страниц, темы, русский язык, выбор модели в каталоге,
+- `tests/test_gui.py` — дымовые тесты интерфейса: все шесть страниц, темы, русский язык, выбор модели в каталоге,
   офлайн-песочница, диалог «Параметры OpenVINO» (MTP, черновая модель, валидация), сводка параметров в строке
   сервера, бейджи возможностей и VRAM в библиотеке, каталоге и на сервере, метка «В библиотеке» в каталоге,
   обновление устаревшего кэша деталей ради бейджа MTP и перенос бейджей в широкой панели деталей,
@@ -419,7 +480,7 @@ python -m pytest tests
 | `VINODECK_DATA_DIR` | Каталог данных; развёртывание в `deployment/` | `~/.local/share/vinodeck` (с учётом `XDG_DATA_HOME`) |
 | `VINODECK_MODELS_DIR` | Папка моделей при первом запуске (или `OPENVINO_MODELS_DIR`) | `~/models` |
 | `VINODECK_START_TIMEOUT` | Сколько секунд ждать загрузки моделей при старте сервера | `600` |
-| `HF_TOKEN` | Токен Hugging Face для приватных/лимитируемых моделей (передаётся в контейнер загрузки) | — |
+| `HF_TOKEN` | Токен Hugging Face для приватных/лимитируемых моделей (передаётся в контейнеры загрузки и конвертера по имени переменной) | — |
 | `VINODECK_RUNTIME` | Принудительно указать бинарник Docker/Podman (например, `podman`) | автоопределение |
 | `VINODECK_BUILD_DIR` | Каталог сборки AppImage (для `packaging/build-appimage.sh`) | `${TMPDIR:-/tmp}/vinodeck-build` |
 | `APPIMAGETOOL` | Путь к `appimagetool` (скачивается автоматически при отсутствии) | `${TMPDIR:-/tmp}/appimagetool-x86_64.AppImage` |
@@ -433,8 +494,10 @@ src/vinodeck/
   __init__.py       имя приложения, APP_ID и единственный источник версии __version__
   app.py            точка входа, CLI, загрузка шрифтов и иконки
   main_window.py    окно, боковая панель, опрос статуса, центр задач, консоль, тосты
-  pages/            server.py, catalog.py, library.py, playground.py, settings.py, base.py
-  runtime.py        Docker/Podman: команды pull/server, разбор ошибок и прогресса
+  pages/            server.py, catalog.py, converter.py, library.py, playground.py, settings.py, base.py
+  runtime.py        Docker/Podman: команды pull/server/converter, разбор ошибок и прогресса
+  converter.py      источники, планы, задачи и запуск конвертера в Docker
+  converter_runtime.py  задача Qt с отменой контейнера конвертера
   deployment.py     генерация config.json и патчинг графов/IR
   hf_catalog.py     клиент Hugging Face, кэш каталога и размеров
   api_client.py     OpenAI-совместимый клиент OVMS (SSE-чат, эмбеддинги, изображения, метрики скорости, готовность)
@@ -443,12 +506,13 @@ src/vinodeck/
   hardware.py       CPU/RAM/VRAM, Intel GPU/NPU, оценка размещения моделей
   server_state.py   снимок состояния сервера и развёртывания
   config.py         настройки и XDG-пути
-  i18n.py + locale/ru.json   локализация (704 строки)
+  i18n.py + locale/ru.json   локализация (842 строки)
   theme.py, widgets.py, icons.py, resources.py, tasks.py, util.py
 assets/             иконка, шрифты Inter и JetBrains Mono (OFL)
 packaging/          spec PyInstaller, AppRun, .desktop, build-appimage.sh
+containers/converter/  Dockerfile, requirements.txt, wrapper и build.sh образа конвертера
 tools/              bump_version.py — подъём версии, CHANGELOG, коммит и тег
-tests/              pytest-набор (backend, каталог, API, локализация, GUI, версионирование)
+tests/              pytest-набор (backend, каталог, API, конвертер, локализация, GUI, версионирование)
 .github/            workflows ci.yml и release.yml, шаблоны issue и pull request
 screenshots/        скриншоты для документации
 CHANGELOG.md        история изменений (Keep a Changelog)

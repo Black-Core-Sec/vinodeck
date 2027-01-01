@@ -1,6 +1,7 @@
-"""Offscreen GUI smoke tests for the main window and all five pages."""
+"""Offscreen GUI smoke tests for the main window and all six pages."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -32,8 +33,8 @@ def window(qapp, isolated_env, monkeypatch):
 
 
 def test_window_builds_all_pages(window, qapp):
-    assert set(window.pages) == {"server", "catalog", "library", "playground", "settings"}
-    for key in ("server", "catalog", "library", "playground", "settings"):
+    assert set(window.pages) == {"server", "catalog", "library", "converter", "playground", "settings"}
+    for key in ("server", "catalog", "library", "converter", "playground", "settings"):
         window.show_page(key)
         _wait(qapp, 120)
         assert window.current_page_key == key
@@ -309,8 +310,80 @@ def test_settings_page_controls(window, qapp):
     page._on_models_dir_edited()  # unchanged path is a no-op
 
 
+def test_converter_page_flow(window, qapp, isolated_env, monkeypatch):
+    from vinodeck import converter as converter_mod
+
+    page = window.pages["converter"]
+    window.show_page("converter")
+    _wait(qapp, 120)
+    models = isolated_env / "models"
+    source_dir = isolated_env / "hf-model"
+    source_dir.mkdir()
+    (source_dir / "config.json").write_text('{"model_type": "qwen2"}', encoding="utf-8")
+
+    page.source_edit.setText(str(source_dir))
+    _wait(qapp, 50)
+    assert page.source_badge.isVisible()
+    assert page.name_edit.text() == "hf-model-ov"
+    assert "OpenVINO/hf-model-ov" in page.destination_label.text()
+    assert page.repo_file_widget.isHidden()
+
+    # Hugging Face repositories show the optional GGUF file field.
+    page.source_edit.setText("https://huggingface.co/org/My-Model")
+    _wait(qapp, 50)
+    assert page.name_edit.text() == "My-Model-ov"
+    assert page.repo_file_widget.isVisible()
+
+    # Existing models are never overwritten.
+    existing = models / "OpenVINO" / "hf-model-ov"
+    existing.mkdir(parents=True)
+    page.source_edit.setText(str(source_dir))
+    _wait(qapp, 50)
+    page.image_available = True
+    page.start_conversion()
+    _wait(qapp, 50)
+    assert page.error_label.isVisible()
+    assert "already exists" in page.error_label.text()
+    assert not existing.joinpath("config.json").exists()
+
+    # A valid source creates a job with the default INT4 settings and rejects an existing folder.
+    page.name_edit.setText("fresh-model")
+    page.allow_pickle_toggle.setChecked(True)
+    captured = []
+    monkeypatch.setattr(window, "run_task", lambda task: captured.append(task) or task)
+    page.start_conversion()
+    _wait(qapp, 50)
+    job = page.current_job
+    assert job is not None and job.model_name == "fresh-model-ov"
+    assert job.weight_format == "int4" and job.task == ""
+    assert job.allow_pickle is True
+    request = json.loads((converter_mod.job_dir(job.id) / "request.json").read_text())
+    assert request["source"]["kind"] == "local_dir"
+    assert request["weight_format"] == "int4"
+    assert request["allow_pickle"] is True
+    assert captured and captured[0].title == "convert-model"
+    # Clean up the queued (not started) task state so the window closes cleanly.
+    page.on_task_finished(captured[0], False)
+    converter_mod.cleanup_staging(str(models), job.id)
+
+
+def test_converter_settings_image_override(window, qapp, monkeypatch):
+    settings_page = window.pages["settings"]
+    converter_page = window.pages["converter"]
+    converter_page.image_available = True
+    checks: list[bool] = []
+    monkeypatch.setattr(converter_page, "check_image", lambda: checks.append(True))
+    settings_page.converter_image_combo.setCurrentText("registry.example/conv:custom")
+    settings_page._on_converter_image_edited()
+    _wait(qapp, 50)
+    assert window.settings.converter_image == "registry.example/conv:custom"
+    assert converter_page.image_available is None and checks == [True]
+    reloaded = type(window.settings).load()
+    assert reloaded.converter_image == "registry.example/conv:custom"
+
+
 def test_smoke_grab(window, qapp, tmp_path):
-    for key in ("server", "catalog", "library", "playground", "settings"):
+    for key in ("server", "catalog", "library", "converter", "playground", "settings"):
         window.show_page(key)
         _wait(qapp, 150)
         pixmap = window.grab()
@@ -346,8 +419,15 @@ def test_model_options_dialog_mtp_and_draft_validation(qapp, isolated_env, monke
     dialog.spec_combo.setCurrentIndex(dialog.spec_combo.findData("mtp"))
     assert dialog.spec_device_row.isHidden() is False
     assert "openvino_mtp_model.xml" in dialog.spec_hint.text()
+    assert dialog.batched_combo.currentData() == 32768
+    assert "default" in dialog.batched_combo.currentText()
     dialog.kv_combo.setCurrentIndex(dialog.kv_combo.findData("u8"))
     dialog.max_seqs_spin.setValue(32)
+    assert dialog.batched_combo.count() == 10
+    assert [dialog.batched_combo.itemData(i) for i in range(10)] == [
+        8192, 16384, 24576, 32768, 40960, 49152, 57344, 65536, 73728, 81920,
+    ]
+    dialog.batched_combo.setCurrentIndex(dialog.batched_combo.findData(65536))
     dialog.cache_spin.setValue(6)
     dialog.toggle_prefix.setChecked(False)
     dialog.toggle_tool_guided.setChecked(True)
@@ -357,7 +437,7 @@ def test_model_options_dialog_mtp_and_draft_validation(qapp, isolated_env, monke
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.result_options() == {
         "spec_mode": "mtp", "kv_cache_precision": "u8", "prefix_caching": False,
-        "max_num_seqs": 32, "cache_size": 6, "tool_parser": "hermes3",
+        "max_num_seqs": 32, "max_num_batched_tokens": 65536, "cache_size": 6, "tool_parser": "hermes3",
         "tool_guided_generation": True, "offload_moe_ratio": "40",
     }
 

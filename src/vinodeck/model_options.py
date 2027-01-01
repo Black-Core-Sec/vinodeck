@@ -19,6 +19,12 @@ TOOL_PARSERS = ("", "none", "llama3", "hermes3", "phi4", "mistral", "gptoss", "q
                 "lfm2", "gemma4", "onyx", "minicpm5")
 
 MTP_HEAD_FILE = "openvino_mtp_model.xml"
+# OVMS defaults max_num_batched_tokens to 256, which rejects normal agent prompts
+# (coding agents routinely send 10k+ tokens). Use a larger default when left on auto.
+DEFAULT_MAX_NUM_BATCHED_TOKENS = 32768
+BATCHED_TOKEN_PRESETS = tuple(8192 * i for i in range(1, 11))
+# Keep the validation cap independent from the UI presets so larger saved values are preserved.
+MAX_NUM_BATCHED_TOKENS = 327680
 
 DEFAULT_MODEL_OPTIONS: dict[str, Any] = {
     "spec_mode": "off",            # off | mtp | draft
@@ -28,7 +34,7 @@ DEFAULT_MODEL_OPTIONS: dict[str, Any] = {
     "prefix_caching": True,
     "dynamic_split_fuse": True,
     "max_num_seqs": 0,             # 0 = OVMS default (256)
-    "max_num_batched_tokens": 0,   # 0 = OVMS default (256)
+    "max_num_batched_tokens": DEFAULT_MAX_NUM_BATCHED_TOKENS,
     "cache_size": 0,               # GB, 0 = dynamic allocation
     "reasoning_parser": "",        # "" auto-detect, "none" disables
     "tool_parser": "",             # "" auto-detect, "none" disables
@@ -100,7 +106,9 @@ def normalize_model_options(raw: Any) -> dict[str, Any]:
     options["prefix_caching"] = _as_bool(source.get("prefix_caching", True), True)
     options["dynamic_split_fuse"] = _as_bool(source.get("dynamic_split_fuse", True), True)
     options["max_num_seqs"] = _as_int(source.get("max_num_seqs", 0), 0, 0, 4096)
-    options["max_num_batched_tokens"] = _as_int(source.get("max_num_batched_tokens", 0), 0, 0, 65536)
+    batched = _as_int(source.get("max_num_batched_tokens", DEFAULT_MAX_NUM_BATCHED_TOKENS),
+                      DEFAULT_MAX_NUM_BATCHED_TOKENS, 0, MAX_NUM_BATCHED_TOKENS)
+    options["max_num_batched_tokens"] = batched or DEFAULT_MAX_NUM_BATCHED_TOKENS
     options["cache_size"] = _as_int(source.get("cache_size", 0), 0, 0, 1024)
 
     options["reasoning_parser"] = str(source.get("reasoning_parser", "") or "").strip().lower()

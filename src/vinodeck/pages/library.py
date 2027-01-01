@@ -52,6 +52,9 @@ class LibraryPage(BasePage):
                "up disk space."),
         )
         h_layout.addWidget(title_box, 1)
+        self.btn_convert = AppButton(tr("Convert model"), "secondary", "wand",
+                                     slot=lambda: self.window.show_page("converter"), icon_size=15)
+        h_layout.addWidget(self.btn_convert, 0, Qt.AlignmentFlag.AlignTop)
         self.btn_open_dir = AppButton(tr("Open folder"), "secondary", "folder", slot=self.open_models_dir, icon_size=15)
         h_layout.addWidget(self.btn_open_dir, 0, Qt.AlignmentFlag.AlignTop)
         self.btn_scan = AppButton(tr("Scan"), "primary", "scan", slot=lambda: self.refresh(announce=True),

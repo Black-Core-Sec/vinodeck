@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .i18n import tr
-from .model_options import (MTP_HEAD_FILE, compact_model_options, normalize_model_options, row_options)
+from .model_options import (DEFAULT_MAX_NUM_BATCHED_TOKENS, MTP_HEAD_FILE, compact_model_options,
+                            normalize_model_options, row_options)
 from .models import (CATEGORIES, classify_graph, deployment_names_for_rows, detect_category, is_within, row_alias,
                      scan_models, task_for_category)
 from .util import command_preview
@@ -313,8 +314,8 @@ def llm_fields_from_options(options: dict, rel_path: str) -> tuple[dict, dict]:
         fields["dynamic_split_fuse"] = bool(compact["dynamic_split_fuse"])
     if "max_num_seqs" in compact:
         fields["max_num_seqs"] = int(compact["max_num_seqs"])
-    if "max_num_batched_tokens" in compact:
-        fields["max_num_batched_tokens"] = int(compact["max_num_batched_tokens"])
+    batched = int(compact.get("max_num_batched_tokens") or 0)
+    fields["max_num_batched_tokens"] = batched if batched > 0 else DEFAULT_MAX_NUM_BATCHED_TOKENS
     if "cache_size" in compact:
         fields["cache_size"] = int(compact["cache_size"])
     if "reasoning_parser" in compact:
@@ -467,12 +468,13 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
                 log(tr("No device selector found in the graph of {model}; OVMS will use its default device.")
                     .format(model=rel), "warn")
             compact = row["compact"]
-            if compact:
-                fields, plugins = llm_fields_from_options(row["options"], rel)
-                patched, llm_blocks = patch_llm_options(patched, fields, plugins)
-                if llm_blocks == 0:
-                    raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
-                                             "graphs, but {model} has no LLM calculator.").format(model=rel))
+            fields, plugins = llm_fields_from_options(row["options"], rel)
+            candidate, llm_blocks = patch_llm_options(patched, fields, plugins)
+            if llm_blocks:
+                patched = candidate
+            elif compact:
+                raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
+                                         "graphs, but {model} has no LLM calculator.").format(model=rel))
             out_graph = f"graph-{index}.pbtxt"
             (target / out_graph).write_text(patched, encoding="utf-8")
             cfg["graph_path"] = f"/deployment/{out_graph}"
@@ -499,9 +501,9 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
                 except OSError as exc:
                     raise DeploymentError(tr("Cannot prepare {model} for configuration: {error}")
                                           .format(model=rel, error=exc)) from exc
+            # Current OVMS rejects --model_name together with --configure; the API id is set in config.json.
             cmd = runtime.run_cmd(
-                ["--configure", "--model_path", f"/deployment/{index}", "--model_name", name,
-                 "--target_device", device],
+                ["--configure", "--model_path", f"/deployment/{index}", "--target_device", device],
                 name=None, detach=False,
                 volumes=[(str(base), "/models", "z"), (str(target), "/deployment", "z")],
                 user=True, image=image,
@@ -519,13 +521,15 @@ def build_deployment(rows: list[dict], models_dir: str | os.PathLike, deploy_dir
                 raise DeploymentError(tr("Could not configure {model} for {device}.").format(model=rel, device=device))
             generated = view / "graph.pbtxt"
             graph_text = generated.read_text(encoding="utf-8", errors="replace") if generated.is_file() else ""
-            if row["compact"] and graph_text:
+            if graph_text:
                 fields, plugins = llm_fields_from_options(row["options"], rel)
-                graph_text, llm_blocks = patch_llm_options(graph_text, fields, plugins)
-                if llm_blocks == 0:
+                candidate, llm_blocks = patch_llm_options(graph_text, fields, plugins)
+                if llm_blocks:
+                    graph_text = candidate
+                    generated.write_text(graph_text, encoding="utf-8")
+                elif row["compact"]:
                     raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
                                              "graphs, but {model} has no LLM calculator.").format(model=rel))
-                generated.write_text(graph_text, encoding="utf-8")
             elif row["compact"]:
                 raise DeploymentError(tr("OpenVINO generation options are only supported for text generation "
                                          "graphs, but {model} has no graph.").format(model=rel))

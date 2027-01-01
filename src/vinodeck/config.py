@@ -7,15 +7,17 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import APP_ID
+from . import APP_ID, __version__
 from .model_options import compact_model_options, normalize_model_options
 from .models import sanitize_alias
 
 DEFAULT_IMAGE = "openvino/model_server:latest-gpu"
+DEFAULT_CONVERTER_IMAGE = f"ghcr.io/black-core-sec/vinodeck-converter:{__version__}"
 DEFAULT_PORT = 8000
 API_PREFIX = "/v1"  # OpenAI-compatible API prefix exposed by OVMS (also accepts /v3)
 CONTAINER_NAME = "vinodeck-server"
 PULL_CONTAINER_PREFIX = "vinodeck-pull"
+CONVERTER_CONTAINER_PREFIX = "vinodeck-converter"
 DEFAULT_START_TIMEOUT = 600
 
 
@@ -55,6 +57,14 @@ def deployment_dir() -> Path:
     return data_dir() / "deployment"
 
 
+def conversions_dir() -> Path:
+    return data_dir() / "conversions"
+
+
+def converter_cache_dir() -> Path:
+    return cache_dir() / "converter"
+
+
 def default_models_dir() -> str:
     for variable in ("VINODECK_MODELS_DIR", "OPENVINO_MODELS_DIR"):
         value = os.environ.get(variable, "").strip()
@@ -83,6 +93,7 @@ class Settings:
     localhost_only: bool = True
     verbose: bool = False
     image: str = DEFAULT_IMAGE
+    converter_image: str = DEFAULT_CONVERTER_IMAGE
     models_dir: str = field(default_factory=default_models_dir)
     rows: list[dict] = field(default_factory=list)
 
@@ -103,6 +114,7 @@ class Settings:
         self.localhost_only = bool(self.localhost_only)
         self.verbose = bool(self.verbose)
         self.image = (self.image or DEFAULT_IMAGE).strip() or DEFAULT_IMAGE
+        self.converter_image = (self.converter_image or DEFAULT_CONVERTER_IMAGE).strip() or DEFAULT_CONVERTER_IMAGE
         self.models_dir = os.path.abspath(os.path.expanduser(str(self.models_dir or default_models_dir())))
         rows: list[dict] = []
         seen: set[str] = set()

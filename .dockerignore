@@ -1,0 +1,9 @@
+# Converter image build context: only its own files are needed.
+*
+!containers/
+containers/*
+!containers/converter/
+containers/converter/*
+!containers/converter/Dockerfile
+!containers/converter/requirements.txt
+!containers/converter/vinodeck_convert.py

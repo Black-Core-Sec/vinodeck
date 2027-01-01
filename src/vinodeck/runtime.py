@@ -41,7 +41,7 @@ def friendly_docker_error(text: str) -> str:
     if "port is already allocated" in lower or "address already in use" in lower or "bind for" in lower and "failed" in lower:
         return tr("The port is already in use by another process. Pick another port in Settings.")
     if "no such image" in lower or "pull access denied" in lower or "manifest unknown" in lower:
-        return tr("The OVMS image could not be found. Check the image name in Settings or your network connection.")
+        return tr("The container image could not be found. Check the image name in Settings or your network connection.")
     if "no such container" in lower:
         return tr("Container not found.")
     return tr("Docker command failed.")
@@ -163,7 +163,8 @@ class ContainerRuntime:
                 volumes: list[tuple[str, str, str]] | None = None, devices: list[str] | None = None,
                 ports: list[tuple[str, int, int]] | None = None, user: bool = False,
                 group_gids: list[int] | None = None, env_names: list[str] | None = None,
-                labels: dict[str, str] | None = None, image: str = "") -> list[str]:
+                labels: dict[str, str] | None = None, image: str = "",
+                network: str | None = None) -> list[str]:
         cmd = self.base_cmd() + ["run"]
         if detach:
             cmd += ["-d"]
@@ -171,6 +172,8 @@ class ContainerRuntime:
             cmd += ["--rm"]
         if name:
             cmd += ["--name", name]
+        if network:
+            cmd += ["--network", network]
         for key, value in (labels or {}).items():
             cmd += ["--label", f"{key}={value}"]
         for host, container, mode in volumes or []:
@@ -221,6 +224,22 @@ class ContainerRuntime:
             ports=[(host_ip, port, port)], devices=devices, user=True, group_gids=group_gids,
             labels={"vinodeck.managed": "true", "vinodeck.role": "server"},
             env_names=[n for n in ("HF_TOKEN",) if os.environ.get(n)], image=image,
+        )
+
+    def converter_cmd(self, *, name: str, image: str, job_dir: str, staging_dir: str, cache_dir: str,
+                      source_volume: tuple[str, str, str] | None = None) -> list[str]:
+        """One-shot conversion container. Local sources run without network access."""
+        volumes = [(os.path.abspath(job_dir), "/job", "z"),
+                   (os.path.abspath(staging_dir), "/output", "z"),
+                   (os.path.abspath(cache_dir), "/cache", "z")]
+        if source_volume:
+            host, container, mode = source_volume
+            volumes.append((os.path.abspath(host), container, mode or "ro,z"))
+        return self.run_cmd(
+            [], name=name, detach=False, volumes=volumes,
+            env_names=["HF_TOKEN"] if not source_volume and os.environ.get("HF_TOKEN") else [],
+            labels={"vinodeck.managed": "true", "vinodeck.role": "convert"},
+            user=True, image=image, network="none" if source_volume else None,
         )
 
 

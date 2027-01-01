@@ -645,7 +645,7 @@ class TestModelOptions:
         assert dirty["draft_device"] == "GPU"
         assert dirty["kv_cache_precision"] == "u8"
         assert dirty["prefix_caching"] is False and dirty["dynamic_split_fuse"] is False
-        assert dirty["max_num_seqs"] == 4096 and dirty["max_num_batched_tokens"] == 0 and dirty["cache_size"] == 12
+        assert dirty["max_num_seqs"] == 4096 and dirty["max_num_batched_tokens"] == 32768 and dirty["cache_size"] == 12
         assert dirty["reasoning_parser"] == "qwen3" and dirty["tool_parser"] == "hermes3"
         assert dirty["tool_guided_generation"] is True and dirty["offload_moe_ratio"] == "75"
         assert dirty["pipeline_type"] == "LM_CB"
@@ -780,7 +780,10 @@ class TestGraphPatching:
         assert plugins == {"KV_CACHE_PRECISION": "u8"}
         mtp_fields, mtp_plugins = llm_fields_from_options(
             normalize_model_options({"spec_mode": "mtp"}), "OpenVINO/Qwen3.8-27B-int4-ov")
-        assert mtp_fields == {"draft_models_path": "/models/OpenVINO/Qwen3.8-27B-int4-ov"} and mtp_plugins == {}
+        assert mtp_fields == {"draft_models_path": "/models/OpenVINO/Qwen3.8-27B-int4-ov",
+                              "max_num_batched_tokens": 32768} and mtp_plugins == {}
+        default_fields, _ = llm_fields_from_options(normalize_model_options(None), "OpenVINO/llm")
+        assert default_fields == {"max_num_batched_tokens": 32768}
 
 
 class FakeRuntime:
@@ -826,6 +829,8 @@ class TestBuildDeployment:
         assert c["graph_path"] == "/deployment/graph-0.pbtxt"
         graph = (deploy / "graph-0.pbtxt").read_text()
         assert 'device: "GPU"' in graph
+        # Auto max_num_batched_tokens overrides the OVMS 256-token default so agent prompts work.
+        assert "max_num_batched_tokens: 32768," in graph
         sub = json.loads((deploy / "subconfig-0.json").read_text())
         assert sub["model_config_list"][0]["config"]["target_device"] == "GPU"
         assert sub["model_config_list"][0]["config"]["base_path"] == "/models/OpenVINO/llm-graph/sub"
@@ -879,7 +884,8 @@ class TestBuildDeployment:
         args = run.call_args.args[0]
         args = [a for a in args if a not in ("docker", "run", "--rm", "img")]
         assert "--configure" in args and "--model_path" in args and "--target_device" in args
-        assert args[args.index("--model_name") + 1] == "hf-model-int8"
+        assert "--model_name" not in args
+        assert info.entries[0].name == "hf-model-int8"
         assert info.entries[0].source_kind == "configured"
         assert info.entries[0].category == "embed"
         cfg = json.loads((deploy / "config.json").read_text())["model_config_list"][0]["config"]
@@ -937,6 +943,16 @@ class TestBuildDeployment:
         manifest = load_manifest(deploy)
         assert manifest is not None and manifest.entries[0].alias == "llm_model"
 
+    def test_explicit_max_num_batched_tokens_is_preserved(self, tmp_path):
+        models = tmp_path / "models"
+        self._make_graph_model(models, "a/llm")
+        deploy = tmp_path / "deploy"
+        build_deployment([{"path": "a/llm", "mode": "CPU", "options": {"max_num_batched_tokens": 8192}}],
+                         models, deploy, FakeRuntime(), "img")
+        graph = (deploy / "graph-0.pbtxt").read_text()
+        assert "max_num_batched_tokens: 8192," in graph
+        assert "max_num_batched_tokens: 32768," not in graph
+
     def test_graph_model_with_mtp_and_openvino_options(self, tmp_path):
         models = tmp_path / "models"
         folder = self._make_graph_model(models, "OpenVINO/Qwen3.8-27B-int4-ov")
@@ -953,6 +969,7 @@ class TestBuildDeployment:
         assert 'draft_models_path: "/models/OpenVINO/Qwen3.8-27B-int4-ov",' in graph
         assert "enable_prefix_caching: false," in graph
         assert "max_num_seqs: 64," in graph and "cache_size: 8," in graph
+        assert "max_num_batched_tokens: 32768," in graph
         assert "pipeline_type: LM_CB," in graph
         assert 'reasoning_parser: "qwen3",' in graph and 'tool_parser: "hermes3",' in graph
         assert "enable_tool_guided_generation: true," in graph
@@ -991,6 +1008,7 @@ class TestBuildDeployment:
         graph = (deploy / "0" / "graph.pbtxt").read_text()
         assert 'draft_models_path: "/models/OpenVINO/gemma-4-dflash-int4-ov",' in graph
         assert 'draft_device: "GPU",' in graph
+        assert "max_num_batched_tokens: 32768," in graph
         assert "plugin_config: '{\"NUM_STREAMS\":\"1\",\"KV_CACHE_PRECISION\":\"u8\"}'," in graph
         assert info.entries[0].options["draft_path"] == "OpenVINO/gemma-4-dflash-int4-ov"
 

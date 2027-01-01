@@ -138,6 +138,7 @@ class MainWindow(QMainWindow):
         nav_items = [
             ("server", tr("Server"), "server"),
             ("catalog", tr("Model catalog"), "compass"),
+            ("converter", tr("Converter"), "wand"),
             ("library", tr("Local library"), "box"),
             ("playground", tr("Playground"), "flask"),
             ("settings", tr("Settings"), "sliders"),
@@ -256,13 +257,14 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ pages
     def _build_pages(self) -> None:
         from .pages.catalog import CatalogPage
+        from .pages.converter import ConverterPage
         from .pages.library import LibraryPage
         from .pages.playground import PlaygroundPage
         from .pages.server import ServerPage
         from .pages.settings import SettingsPage
 
-        for key, cls in (("server", ServerPage), ("catalog", CatalogPage), ("library", LibraryPage),
-                         ("playground", PlaygroundPage), ("settings", SettingsPage)):
+        for key, cls in (("server", ServerPage), ("catalog", CatalogPage), ("converter", ConverterPage),
+                         ("library", LibraryPage), ("playground", PlaygroundPage), ("settings", SettingsPage)):
             page = cls(self)
             self.pages[key] = page
             self.stack.addWidget(page)
@@ -310,8 +312,8 @@ class MainWindow(QMainWindow):
             button.setChecked(name == key)
             button.blockSignals(False)
             button._refresh_icon()
-        titles = {"server": tr("Server"), "catalog": tr("Model catalog"), "library": tr("Local library"),
-                  "playground": tr("Playground"), "settings": tr("Settings")}
+        titles = {"server": tr("Server"), "catalog": tr("Model catalog"), "converter": tr("Converter"),
+                  "library": tr("Local library"), "playground": tr("Playground"), "settings": tr("Settings")}
         self.crumb.setText(f"{APP_NAME}   /   {titles.get(key, key)}")
         page.on_show()
 
@@ -403,6 +405,8 @@ class MainWindow(QMainWindow):
             "catalog-fetch": tr("Loading catalog"),
             "model-details": tr("Loading model details"),
             "image-pull": tr("Pulling OVMS image"),
+            "converter-image-pull": tr("Pulling converter image"),
+            "convert-model": tr("Converting model"),
             "delete-model": tr("Deleting model"),
             "chat": tr("Generating reply"),
             "embed": tr("Computing embeddings"),
