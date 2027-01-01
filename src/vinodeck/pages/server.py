@@ -706,13 +706,27 @@ class ServerPage(BasePage):
             else:
                 planned = deployment_names_for_rows(self.settings.rows)
                 names = [(planned[r["path"]], "teal", r["path"]) for r in self.settings.rows]
+        self.model_id_buttons: dict[str, IconButton] = {}
         if not names:
             self.chips_layout.addWidget(make_label(tr("No models selected"), "faint"))
         for name, tone, tip in names:
+            row_widget = QWidget()
+            row_widget.setObjectName("transparent")
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
             badge = Badge(name, tone)
             badge.setToolTip(tip)
             badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-            self.chips_layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            copy_btn = IconButton(
+                tr("Copy model ID: {name}").format(name=name), "copy",
+                slot=lambda _checked=False, n=name: self.copy_model_id(n), size=24, icon_size=12)
+            copy_btn.setProperty("modelIdCopyButton", True)
+            copy_btn.apply_theme(self.window.palette_obj)
+            row.addWidget(copy_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.chips_layout.addWidget(row_widget, 0, Qt.AlignmentFlag.AlignLeft)
+            self.model_id_buttons[name] = copy_btn
 
     def apply_theme(self, palette) -> None:
         # custom children are handled by the window's tree walk; refresh HTML colours here
@@ -737,6 +751,9 @@ class ServerPage(BasePage):
 
     def copy_endpoint(self) -> None:
         self.window.copy_text(self.endpoint_label.text(), tr("Endpoint URL copied"))
+
+    def copy_model_id(self, name: str) -> None:
+        self.window.copy_text(name, tr("Model ID copied: {name}").format(name=name))
 
     # ------------------------------------------------------------ status & sync
     def on_show(self) -> None:

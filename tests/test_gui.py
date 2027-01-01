@@ -1144,3 +1144,34 @@ def test_alias_change_while_running_offers_restart_and_commits_pending_edit(wind
     assert [task.title for task in captured] == ["server-start"]
     page.start_task = None
 
+def test_endpoint_card_copies_model_ids_of_running_models(window, qapp, isolated_env):
+    from PySide6.QtWidgets import QApplication
+
+    from vinodeck.deployment import DeploymentEntry, DeploymentInfo
+    from vinodeck.server_state import ServerStatus
+
+    models = isolated_env / "models"
+    deployment = DeploymentInfo(entries=[
+        DeploymentEntry(path="OpenVINO/llm-one", name="llm-one", mode="CPU", device="CPU",
+                        category="llm", source_kind="graph", options={}, alias=""),
+        DeploymentEntry(path="OpenVINO/whisper-base-int8-ov", name="whisper-base", mode="CPU", device="CPU",
+                        category="asr", source_kind="graph", options={}, alias=""),
+    ], models_dir=str(models), deploy_dir=str(isolated_env / "deployment"), port=window.settings.port)
+    page = window.pages["server"]
+    window.show_page("server")
+    page.update_status(ServerStatus(
+        state="running", port=window.settings.port, container_running=True, api_up=True,
+        served_models=["llm-one", "whisper-base"], deployment=deployment))
+    _wait(qapp, 60)
+
+    assert set(page.model_id_buttons) == {"llm-one", "whisper-base"}
+    toasts: list[str] = []
+    window.toast = toasts.append
+    page.model_id_buttons["whisper-base"].click()
+    _wait(qapp, 40)
+    assert QApplication.clipboard().text() == "whisper-base"
+    assert toasts == ["Model ID copied: whisper-base"]
+    page.model_id_buttons["llm-one"].click()
+    _wait(qapp, 40)
+    assert QApplication.clipboard().text() == "llm-one"
+    assert toasts[-1] == "Model ID copied: llm-one"
