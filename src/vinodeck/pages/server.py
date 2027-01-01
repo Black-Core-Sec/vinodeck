@@ -413,7 +413,6 @@ class ServerPage(BasePage):
         btn_options = IconButton(tr("OpenVINO options"), "sliders",
                                  slot=lambda _checked=False, p=row["path"]: self.edit_options(p))
         is_llm = selected_model is not None and selected_model.category in ("llm", "vlm")
-        btn_options.setEnabled(is_llm)
         btn_options.setToolTip(
             tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
             else tr("Generation options are available for LLM and VLM models."))
@@ -481,7 +480,6 @@ class ServerPage(BasePage):
         new_model = self._model_by_path().get(new_path)
         is_llm = new_model is not None and new_model.category in ("llm", "vlm")
         if "options_btn" in widget:
-            widget["options_btn"].setEnabled(is_llm)
             widget["options_btn"].setToolTip(
                 tr("OpenVINO options: MTP, DFlash, KV cache, parsers, MoE offload") if is_llm
                 else tr("Generation options are available for LLM and VLM models."))

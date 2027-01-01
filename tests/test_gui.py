@@ -559,6 +559,27 @@ def test_server_page_edit_options_saves_and_shows_summary(window, qapp, isolated
     assert "options" not in window.settings.rows[1]
 
 
+def test_server_options_button_explains_non_generative_models(window, qapp, isolated_env):
+    models = isolated_env / "models"
+    folder = models / "OpenVINO" / "whisper-base-int8-ov"
+    folder.mkdir(parents=True)
+    (folder / "graph.pbtxt").write_text(
+        'node {\n  calculator: "S2tCalculator"\n}\n', encoding="utf-8")
+    window.settings.add_row("OpenVINO/whisper-base-int8-ov", "CPU")
+    page = window.pages["server"]
+    page.refresh_local_models()
+    window.show_page("server")
+    _wait(qapp, 120)
+
+    toasts: list[str] = []
+    window.toast = toasts.append
+    button = page.row_widgets[0]["options_btn"]
+    assert button.isEnabled()
+    button.click()
+    _wait(qapp, 60)
+    assert toasts == ["Generation options are available for LLM and VLM models only"]
+
+
 def test_server_page_model_alias_persists_and_follows_model_switch(window, qapp, isolated_env):
     from PySide6.QtWidgets import QLabel
 
